@@ -70,9 +70,11 @@ typedef unsigned long u32;
 
 #define Z_MIN 1                /* 1 辺は 2^(z+4) マス。z=1 でも 32 マスあり、輪より狭くならない */
 #define Z_MAX 18               /* OSM 由来のマスは z18 (約 8m) まで。座標は 24bit のまま */
+#define FULL_MASK ((1UL << (Z_MAX + 4)) - 1)  /* Z_MAX での 1 辺 - 1 (22bit) */
 #include "start.h"            /* START_Z / START_X / START_Y。build/start.h (gfx/gen_start.ts が data/start.json から生成) */
 
-static u32 cx, cy;             /* 現在のマス (世界全体での座標) */
+static u32 cx, cy;             /* 現在のマス (ズーム z での座標) */
+static u32 fx, fy;             /* 現在の座標 (Z_MAX 基準。ズームで下位ビットを失わないため) */
 static u32 world_mask;         /* (1 << (z + 4)) - 1 */
 static unsigned char z;        /* ズームレベル */
 static unsigned char sy_slot;  /* cy % RING_H。% は遅いので増減で追う */
@@ -309,23 +311,24 @@ static unsigned char slot_off(signed char d)
 
 static void begin_step(unsigned char d)
 {
+    u32 step = 1UL << (Z_MAX - z);
     switch (d) {
     case DIR_UP:
-        --cy; oy = 16;
+        --cy; fy -= step; oy = 16;
         sy_slot = slot_off(-1);
         job_start(cx - HALF_W, cy - HALF_H, slot_off(-HALF_H), 0, 2 * HALF_W + 1);
         break;
     case DIR_DOWN:
-        ++cy; oy = -16;
+        ++cy; fy += step; oy = -16;
         sy_slot = slot_off(1);
         job_start(cx - HALF_W, cy + HALF_H, slot_off(HALF_H), 0, 2 * HALF_W + 1);
         break;
     case DIR_LEFT:
-        cx = (cx - 1) & world_mask; ox = 16;
+        cx = (cx - 1) & world_mask; fx = (fx - step) & FULL_MASK; ox = 16;
         job_start(cx - HALF_W, cy - HALF_H, slot_off(-HALF_H), 1, 2 * HALF_H + 1);
         break;
     default:
-        cx = (cx + 1) & world_mask; ox = -16;
+        cx = (cx + 1) & world_mask; fx = (fx + step) & FULL_MASK; ox = -16;
         job_start(cx + HALF_W, cy - HALF_H, slot_off(-HALF_H), 1, 2 * HALF_H + 1);
         break;
     }
@@ -345,9 +348,9 @@ static void update_player(unsigned char pad)
 
     if (pad & PAD_SELECT) {
         if (!(prev_pad & PAD_UP) && (pad & PAD_UP) && z < Z_MAX) {
-            ++z; cx <<= 1; cy <<= 1; reload = 1;
+            ++z; reload = 1;
         } else if (!(prev_pad & PAD_DOWN) && (pad & PAD_DOWN) && z > Z_MIN) {
-            --z; cx >>= 1; cy >>= 1; reload = 1;
+            --z; reload = 1;
         }
         prev_pad = pad;
         probe = PROBE_NONE;
@@ -416,7 +419,8 @@ static void reload_world(void)
         rail_too[i] = 0;
     }
     world_mask = (1UL << (z + 4)) - 1;
-    cx &= world_mask;
+    cx = (fx >> (Z_MAX - z)) & world_mask;
+    cy = (fy >> (Z_MAX - z)) & world_mask;
     sy_slot = cy % RING_H;
     ox = oy = 0;
     probe = PROBE_NONE;
@@ -446,6 +450,8 @@ void main(void)
     }
 
     z = START_Z;
+    fx = (u32)START_X << (Z_MAX - START_Z);
+    fy = (u32)START_Y << (Z_MAX - START_Z);
     cx = START_X;
     cy = START_Y;
     dir = DIR_DOWN;

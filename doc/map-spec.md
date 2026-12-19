@@ -428,7 +428,7 @@ ID は `src/terrain.h`、`server/terrain.ts`、`gfx/gen_chr.ts` の並びで一�
 
 ### 9.6 ROM の動作(`src/main.c`)
 
-- ズームは Select + 上でイン、Select + 下でアウト(z1〜z18)。起動位置は `data/start.json`(14 章)から `build/start.h` を生成して埋め込む。なければ東京(z10)。
+- ズームは Select + 上でイン、Select + 下でアウト(z1〜z18)。現在座標は `Z_MAX` 基準(`fx, fy`)で保持し、`reload_world()` で `z` に合わせて `cx, cy` を算出するため、ズームアウトして戻しても下位ビットが失われず座標が維持される。起動位置は `data/start.json`(14 章)から `build/start.h` を生成して埋め込む。なければ東京(z10)。
 - 通行判定(`probe_run`)は、進む先のマスの VRAM のタイル番号から地形 ID を読み戻して決める。線路のマスは、「道路でもある」フラグの表(`road_too[]`)も見る(7.2)。
 - Z_MAX = 18。VRAM は 4 画面ミラー(32×30 マスの輪)で、実機では拡張 VRAM を持つカートリッジが要る(エミュレータでは問題ない)。
 
