@@ -9,6 +9,7 @@
  */
 
 import { ARM_E, ARM_N, ARM_S, ARM_W, SHAPES } from "../server/rail";
+import { FONT_BASE, FONT_TILES, fontTileBytes, generateFontHeader } from "./font_jp";
 
 type Grid = number[][];
 
@@ -308,8 +309,19 @@ function bank(images: Grid[]): Uint8Array {
 }
 
 if (import.meta.main) {
+  const bgEndTile = BG.length * 4;
+  if (bgEndTile > FONT_BASE) {
+    throw new Error(`BG tiles (${bgEndTile}) overlap FONT_BASE (${FONT_BASE})`);
+  }
+  if (FONT_BASE + FONT_TILES.length > 256) {
+    throw new Error(`font tiles (${FONT_BASE + FONT_TILES.length}) exceed 256`);
+  }
   const data = new Uint8Array(0x2000);
   data.set(bank(BG));
+  FONT_TILES.forEach((tile, i) => {
+    data.set(fontTileBytes(tile), (FONT_BASE + i) * 16);
+  });
   data.set(bank(SPR), 0x1000);
   await Bun.write(process.argv[2] ?? "gfx/tiles.chr", data);
+  await Bun.write("src/font_map.h", generateFontHeader());
 }

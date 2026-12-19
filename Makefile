@@ -37,7 +37,7 @@ FAMISTUDIO_APP := $(firstword $(wildcard \
 
 all: $(ROM)
 
-$(CHR): gfx/gen_chr.ts
+$(CHR): gfx/gen_chr.ts gfx/font_jp.ts
 	$(BUN) gfx/gen_chr.ts $@
 
 # 起動位置のヘッダ。data/start.json が増減・変更されたら変わる (内容が同じなら書き換えないので ROM は再ビルドされない)
