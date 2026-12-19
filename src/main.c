@@ -1,7 +1,7 @@
 /* 現代の街道を歩く、世界地図フィールド移動デモ。
  * 4 画面ミラーの VRAM (32x30 マスの輪) をカメラ位置に合わせて少しずつ描き足す。
  * 地形は link_fetch() で外部 (地図サーバー) から z/x/y 指定で受け取る。
- * A でズームイン、B でズームアウト。 */
+ * Select+上でズームイン、Select+下でズームアウト。 */
 
 #include "terrain.h"
 #include "link.h"
@@ -15,12 +15,13 @@
 #define JOY1       (*(volatile unsigned char *)0x4016)
 #define OAM        ((volatile unsigned char *)0x0200)
 
-#define PAD_A     0x80
-#define PAD_B     0x40
-#define PAD_UP    0x08
-#define PAD_DOWN  0x04
-#define PAD_LEFT  0x02
-#define PAD_RIGHT 0x01
+#define PAD_A      0x80
+#define PAD_B      0x40
+#define PAD_SELECT 0x20
+#define PAD_UP     0x08
+#define PAD_DOWN   0x04
+#define PAD_LEFT   0x02
+#define PAD_RIGHT  0x01
 
 #define RING_W 32              /* VRAM の輪: 32x30 マス (1 マス = 16x16 px) */
 #define RING_H 30
@@ -296,10 +297,13 @@ static void advance(void)
     if (scr_y >= RING_H * 16) scr_y -= RING_H * 16;
 }
 
-/* sy_slot から d マス (-HALF_H..HALF_H) ずれた行の輪の位置 */
+/* sy_slot から d マス (-HALF_H..HALF_H) ずれた行の輪の位置 (0..RING_H-1) */
 static unsigned char slot_off(signed char d)
 {
     unsigned char t = sy_slot + RING_H + d;
+    if (t >= 2 * RING_H) {
+        return t - 2 * RING_H;
+    }
     return t >= RING_H ? t - RING_H : t;
 }
 
@@ -339,20 +343,23 @@ static void update_player(unsigned char pad)
         return;                     /* 歩行中 */
     }
 
+    if (pad & PAD_SELECT) {
+        if (!(prev_pad & PAD_UP) && (pad & PAD_UP) && z < Z_MAX) {
+            ++z; cx <<= 1; cy <<= 1; reload = 1;
+        } else if (!(prev_pad & PAD_DOWN) && (pad & PAD_DOWN) && z > Z_MIN) {
+            --z; cx >>= 1; cy >>= 1; reload = 1;
+        }
+        prev_pad = pad;
+        probe = PROBE_NONE;
+        return;
+    }
+
     if (pad & PAD_UP)         want = DIR_UP;
     else if (pad & PAD_DOWN)  want = DIR_DOWN;
     else if (pad & PAD_LEFT)  want = DIR_LEFT;
     else if (pad & PAD_RIGHT) want = DIR_RIGHT;
 
-    if (!(prev_pad & PAD_A) && (pad & PAD_A) && z < Z_MAX) {
-        ++z; cx <<= 1; cy <<= 1; reload = 1;
-    } else if (!(prev_pad & PAD_B) && (pad & PAD_B) && z > Z_MIN) {
-        --z; cx >>= 1; cy >>= 1; reload = 1;
-    }
     prev_pad = pad;
-    if (reload) {
-        return;
-    }
 
     if (probe == PROBE_OK && want == probe_dir) {
         if (job_done < job_n) {
