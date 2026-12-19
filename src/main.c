@@ -311,30 +311,28 @@ static unsigned screen_tile_addr(unsigned char col, unsigned char row, unsigned 
 /* ウィンドウが覆う各タイルの文字・枠・カーソルを返す (引数最小・高速) */
 static unsigned char menu_tile(unsigned char is_warp, unsigned char ry, unsigned char rx)
 {
-    unsigned char w = is_warp ? WARP_W : CMD_W;
-    unsigned char h = is_warp ? WARP_H : CMD_H;
+    unsigned char w_last = is_warp ? (WARP_W - 1) : (CMD_W - 1);
+    unsigned char h_last = is_warp ? (WARP_H - 1) : (CMD_H - 1);
     unsigned char cur = is_warp ? warp_cursor : 0;
-    const unsigned char *s;
     unsigned char idx;
 
     if (ry == 0) {
-        if (rx == 0)     return T_CH_BOX_TL;
-        if (rx == w - 1) return T_CH_BOX_TR;
+        if (rx == 0)      return T_CH_BOX_TL;
+        if (rx == w_last) return T_CH_BOX_TR;
         return T_CH_BOX_T;
     }
-    if (ry == h - 1) {
-        if (rx == 0)     return T_CH_BOX_BL;
-        if (rx == w - 1) return T_CH_BOX_BR;
+    if (ry == h_last) {
+        if (rx == 0)      return T_CH_BOX_BL;
+        if (rx == w_last) return T_CH_BOX_BR;
         return T_CH_BOX_B;
     }
-    if (rx == 0)     return T_CH_BOX_L;
-    if (rx == w - 1) return T_CH_BOX_R;
-    if (rx == 1)     return (ry - 1 == cur) ? T_CH_CURSOR : T_CH_SPACE;
+    if (rx == 0)      return T_CH_BOX_L;
+    if (rx == w_last) return T_CH_BOX_R;
+    if (rx == 1)      return ((unsigned char)(ry - 1) == cur) ? T_CH_CURSOR : T_CH_SPACE;
 
     idx = rx - 2;
     if (!is_warp) {
-        s = str_idou;
-        if (ry == 1 && idx < 3) return s[idx];
+        if (ry == 1 && idx < 3) return str_idou[idx];
     } else if (ry == 1) {
         if (idx < 7) return str_tokyo[idx];
     } else if (ry == 2) {
@@ -387,7 +385,7 @@ static void menu_open_window(unsigned char is_warp)
             sidx[n] = ry * w + rx;
             ++n;
 
-            if (n == MBATCH_MAX || (ry == h - 1 && rx == w - 1)) {
+            if (n == MBATCH_MAX || (ry == (unsigned char)(h - 1) && rx == (unsigned char)(w - 1))) {
                 queue_n = n;
                 wait_vblank();
                 flush_menu_open();
@@ -436,7 +434,7 @@ static void menu_close_window(unsigned char is_warp)
             q[5] = attr_shadow[(nt << 6) + ab];
             ++n;
 
-            if (n == MBATCH_MAX || (ry == h - 1 && rx == w - 1)) {
+            if (n == MBATCH_MAX || (ry == (unsigned char)(h - 1) && rx == (unsigned char)(w - 1))) {
                 queue_n = n;
                 wait_vblank();
                 flush_menu_close();
