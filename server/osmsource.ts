@@ -8,7 +8,6 @@
 import { Database } from "bun:sqlite";
 import { inflateSync } from "node:zlib";
 import type { Source } from "./mapserver";
-import { armsOf, crossingFor } from "./rail";
 import * as T from "./terrain";
 import {
   B3_CLIFF, B3_HWY, B3_RAIL_UNDER, RAIL_CLASS_MASK, RAIL_NO_E, RAIL_NO_S, B3_ROAD_UNDER, B3_SLOPE_SHIFT, CLASSES, SLOPE_MOUNTAIN, SLOPE_ROCK,
@@ -316,24 +315,6 @@ export class OsmSource implements Source {
       | (road >= need ? F_ROAD : 0) | (hw >= need ? F_HWY : 0) | (rail >= need ? F_RAIL : 0);
   }
 
-  /** (z, x, y) の隣 (上下左右) のうち、mask のビットが立っているものから、つながる方向のビットを求める。 */
-  private armsAt(z: number, w: number, x: number, y: number, mask: number): number {
-    const self = this.feat(z, x, y);
-    return armsOf((dx, dy) => {
-      const yy = y + dy;
-      if (yy < 0 || yy >= w) return false;
-      const nb = this.feat(z, (((x + dx) % w) + w) % w, yy);
-      if ((nb & mask) === 0) return false;
-      if (mask === F_RAIL) {            // 別の路線が隣り合っただけのマスとは、つながない
-        if (dx === 1 && self & F_NO_E) return false;
-        if (dx === -1 && nb & F_NO_E) return false;
-        if (dy === 1 && self & F_NO_S) return false;
-        if (dy === -1 && nb & F_NO_S) return false;
-      }
-      return true;
-    });
-  }
-
   cell(z: number, x: number, y: number): number {
     const w = 1 << (z + 4);
     if (y < 0 || y >= w) {
@@ -345,15 +326,10 @@ export class OsmSource implements Source {
     if (base === T.T_STATION || base === T.T_AIRPORT) {
       return base;                 // 駅は道路や線路より優先 (1 つの駅に 1 マスだけ)
     }
-    const road = (f & (F_ROAD | F_HWY)) !== 0, rail = (f & F_RAIL) !== 0;
-    if (rail) {
-      if (road) {                         // 重なり: 直交する直線の踏切だけ絵にする。それ以外は線路を優先する
-        const c = crossingFor(this.armsAt(z, w, x, y, F_RAIL), this.armsAt(z, w, x, y, F_ROAD | F_HWY));
-        if (c) return T.T_CROSSING;
-      }
-      return T.T_RAIL;
+    if ((f & F_RAIL) !== 0) {
+      return T.T_RAIL;             // 道路も重なるマスは F_ROAD_TOO で通れる (flags())
     }
-    if (road) {
+    if ((f & (F_ROAD | F_HWY)) !== 0) {
       return T.T_ROAD;
     }
     return base;

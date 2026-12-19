@@ -2,14 +2,13 @@
 #define TERRAIN_H
 
 /* 地形 ID。gfx/gen_chr.ts の BG の並びと一致させる (タイル番号 = ID * 4)。server/terrain.ts とも一致させる。
- * 道路・線路・踏切はそれぞれ単一タイル。
+ * 道路・線路はそれぞれ単一タイル。踏切はなく線路と同じ (道路が重なるマスは F_ROAD_TOO で通れる)。
  * 橋・高速道路・市街地・農地・雪はなく、それぞれ道路・道路・建物・草・岩山と同じ。 */
 enum { T_GRASS, T_FOREST, T_MOUNTAIN, T_ROCK, T_WATER,
        T_BUILDING,
        T_SAND, T_WETLAND,
        T_ROAD,
        T_RAIL,
-       T_CROSSING,
        T_STATION,
        T_AIRPORT,
        T_ASPHALT,

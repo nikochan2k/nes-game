@@ -8,7 +8,6 @@ import { scanPbf } from "./osmpbf";
 import { OsmSource } from "./osmsource";
 import { assembleChains, landFromCoast } from "./coast";
 import { fillRings, lineCells, linePathThin } from "./rasterize";
-import { ARM_E, ARM_N, ARM_S, ARM_W, armsOf, crossingFor, normArms } from "./rail";
 import { readPolygons } from "./shapefile";
 import * as T from "./terrain";
 import {
@@ -397,38 +396,14 @@ describe("小さな輪を埋める・4 連結にする", () => {
   });
 });
 
-describe("道路・線路の判定 (server/rail.ts)", () => {
-  test("地形 ID の並び (単一タイル)", () => {
+describe("地形 ID の並び (単一タイル)", () => {
+  test("道路・線路・駅・空港・アスファルト", () => {
     expect(T.T_ROAD).toBe(8);
     expect(T.T_RAIL).toBe(9);
-    expect(T.T_CROSSING).toBe(10);
-    expect(T.T_STATION).toBe(11);
-    expect(T.T_AIRPORT).toBe(12);
-    expect(T.T_ASPHALT).toBe(13);
-    expect(T.T_COUNT).toBe(14);
-  });
-
-  test("行き止まり (0 または 1 方向) は、その軸の直線", () => {
-    expect(normArms(0)).toBe(ARM_E | ARM_W);
-    expect(normArms(ARM_E)).toBe(ARM_E | ARM_W);
-    expect(normArms(ARM_W)).toBe(ARM_E | ARM_W);
-    expect(normArms(ARM_N)).toBe(ARM_S | ARM_N);
-    expect(normArms(ARM_S)).toBe(ARM_S | ARM_N);
-    expect(normArms(ARM_E | ARM_S)).toBe(ARM_E | ARM_S);
-  });
-
-  test("隣の有無からつながる方向を求める", () => {
-    const at = (cells: [number, number][]) => (dx: number, dy: number) => cells.some(([x, y]) => x === dx && y === dy);
-    expect(armsOf(at([[1, 0], [0, 1]]))).toBe(ARM_E | ARM_S);
-    expect(armsOf(at([[1, 1]]))).toBe(0);                          // 斜めの隣はつながらない
-  });
-
-  test("踏切: 直交する直線だけ。それ以外は null (線路だけを描く)", () => {
-    expect(crossingFor(ARM_E | ARM_W, ARM_S | ARM_N)).toBe("H");
-    expect(crossingFor(ARM_S | ARM_N, ARM_E | ARM_W)).toBe("V");
-    expect(crossingFor(ARM_E, ARM_N)).toBe("H");                    // 行き止まりは直線として扱う
-    expect(crossingFor(ARM_E | ARM_W, ARM_E | ARM_W)).toBeNull();   // 道路が線路に沿う
-    expect(crossingFor(ARM_E | ARM_S, ARM_S | ARM_N)).toBeNull();   // 線路が曲がり
+    expect(T.T_STATION).toBe(10);
+    expect(T.T_AIRPORT).toBe(11);
+    expect(T.T_ASPHALT).toBe(12);
+    expect(T.T_COUNT).toBe(13);
   });
 });
 
@@ -686,12 +661,12 @@ describe("ビルド全体 (合成データ → world.sqlite → OsmSource)", () 
     expect(stations).toBe(1);
   });
 
-  test("道路・交差・踏切・高速道路", () => {
+  test("道路・交差・高速道路", () => {
     expect(c(45, 80)).toBe(T.T_ROAD);
     expect(c(60, 70)).toBe(T.T_ROAD);
     expect(c(60, 80)).toBe(T.T_ROAD);
     expect(c(30, 70)).toBe(T.T_RAIL);
-    expect(c(30, 80)).toBe(T.T_CROSSING);
+    expect(c(30, 80)).toBe(T.T_RAIL);
     expect(src.flags(18, X0 + 30, Y0 + 80)).toBe(T.F_ROAD_TOO);
     expect(c(50, 120)).toBe(T.T_ROAD);
   });

@@ -115,9 +115,9 @@ describe("OsmSource z18", () => {
     expect(c18(45, 9)).toBe(T.T_WATER);
   });
 
-  test("線路と踏切 (直交する直線だけ踏切の絵。重なったマスは「道路でもある」)", () => {
+  test("線路と道路の重なり (線路を描き、重なったマスは「道路でもある」)", () => {
     expect(c18(100, 5)).toBe(T.T_RAIL);
-    expect(c18(100, 10)).toBe(T.T_CROSSING);                 // 線路が縦、道路が横
+    expect(c18(100, 10)).toBe(T.T_RAIL);                     // 道路も重なるが線路を描き、F_ROAD_TOO で通れる
     expect(src.flags(18, X0 + 100, Y0 + 10)).toBe(T.F_ROAD_TOO);
     expect(src.flags(18, X0 + 100, Y0 + 5)).toBe(0);         // 線路だけ
     expect(src.flags(18, X0 + 5, Y0 + 10)).toBe(0);          // 道路だけ
@@ -189,8 +189,8 @@ describe("OsmSource 集約", () => {
     expect(isRoad(src.cell(17, (X0 + 44) / 2, (Y0 + 10) / 2))).toBe(true);
   });
 
-  test("z16: 同じ子マスに道路と線路があれば、重なり (線路と直交する直線なら踏切)", () => {
-    expect(src.cell(16, (X0 + 100) / 4, Y0 / 4 + 2)).toBe(T.T_CROSSING);     // (100,10) を含む
+  test("z16: 同じ子マスに道路と線路があれば、線路を描き F_ROAD_TOO を立てる", () => {
+    expect(src.cell(16, (X0 + 100) / 4, Y0 / 4 + 2)).toBe(T.T_RAIL);     // (100,10) を含む
   });
 
   test("z11: 全マスが山の斜面なら山", () => {
