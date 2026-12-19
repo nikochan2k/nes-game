@@ -8,7 +8,6 @@
  * 色番号 0..3 の意味はパレットごとに main.c 側で決める。
  */
 
-import { ARM_E, ARM_N, ARM_S, ARM_W, SHAPES } from "../server/rail";
 import { FONT_BASE, FONT_TILES, fontTileBytes, generateFontHeader } from "./font_jp";
 
 type Grid = number[][];
@@ -170,53 +169,56 @@ function wetland(): Grid {
   return g;
 }
 
-// ---- 道路・線路: 4 方向 (E=1 S=2 W=4 N=8) のつながる方向から描く (罫線スタイル) ----
-const ARM_END: [number, number][] = [[16, 8], [8, 16], [0, 8], [8, 0]];      // 各腕の、タイルの辺の中点
-const ARM_COLOR = [1, 1, 0, 0];                                              // 端の色: 東・南=黒 西・北=白。向かい合う端は逆色
-
-/** 点 (px, py) から腕 arm (辺の中点 → 中心) までの距離 d と、辺からの道のり s (0..8)。 */
-function armInfo(px: number, py: number, arm: number): { d: number; s: number } {
-  const [ex, ey] = ARM_END[arm], dx = 8 - ex, dy = 8 - ey;
-  const t = Math.max(0, Math.min(1, ((px - ex) * dx + (py - ey) * dy) / (dx * dx + dy * dy)));
-  return { d: Math.hypot(px - (ex + t * dx), py - (ey + t * dy)), s: t * 8 };
-}
-
-/**
- * 道路・線路のタイル (パレット 2: 1=黒 2=灰 3=白。地面は緑の背景色)。
- * 線路: 太さ 4 画素の、白と黒が互い違いの線 (腕ごとに、辺から 4 画素ずつ交互。端の色が固定なので、タイルをまたいでも交互につながる)。
- * 道路: 太さ約 5 画素の灰色の舗装に、黒い縁。
- */
-function pathArt(arms: number, kind: "rail" | "road"): Grid {
-  const g = grid(0);
-  for (let y = 0; y < 16; y++) {
-    for (let x = 0; x < 16; x++) {
-      let best = { d: 99, s: 0, a: -1 };
-      for (let a = 0; a < 4; a++) {
-        if (!(arms & (1 << a))) continue;
-        const r = armInfo(x + 0.5, y + 0.5, a);
-        if (r.d < best.d - 1e-9 || (Math.abs(r.d - best.d) < 1e-9 && r.s > best.s)) best = { ...r, a };
-      }
-      if (best.a < 0) continue;
-      if (kind === "rail") {
-        if (best.d <= 2.0) {
-          const blk = Math.floor(best.s / 4) % 2 === 0 ? ARM_COLOR[best.a] : 1 - ARM_COLOR[best.a];
-          g[y][x] = blk === 0 ? 3 : 1;
-        }
-      } else if (best.d <= 2.4) {
-        g[y][x] = 2;
-      } else if (best.d <= 3.4) {
-        g[y][x] = 1;
-      }
-    }
-  }
+// ---- 道路・線路・踏切 (パレット 2: 1=黒 2=灰 3=白。単一タイル) ----
+/** 道路: 全面の灰舗装に、白い粒 4 つ (空港のアスファルトは黒い点なので区別できる)。 */
+function road(): Grid {
+  const g = grid(2);
+  for (const [x, y] of [[3, 3], [11, 5], [6, 11], [13, 13]]) g[y][x] = 3;
   return g;
 }
 
-/** 踏切: 道路の上を、線路 (白黒) が横切る。railArms は線路の向き (横 = E|W、縦 = S|N)。道路は直交する向き。 */
-function crossing(railArms: number): Grid {
-  const road = pathArt(railArms === (ARM_E | ARM_W) ? ARM_S | ARM_N : ARM_E | ARM_W, "road");
-  const rail = pathArt(railArms, "rail");
-  return road.map((row, y) => row.map((c, x) => (rail[y][x] !== 0 ? rail[y][x] : c)));
+/** 線路: 灰色のバラストの上に、黒い枕木と白い 2 本レール。 */
+function rail(): Grid {
+  return fromArt([
+    "2222222222222222",
+    "2112211221122112",
+    "2112211221122112",
+    "3333333333333333",
+    "1111111111111111",
+    "2112211221122112",
+    "2112211221122112",
+    "2112211221122112",
+    "2112211221122112",
+    "2112211221122112",
+    "2112211221122112",
+    "1111111111111111",
+    "3333333333333333",
+    "2112211221122112",
+    "2112211221122112",
+    "2222222222222222",
+  ]);
+}
+
+/** 踏切 (線路と道路の交差): 灰色の道路の上に、黒縁の白い「×」。 */
+function crossing(): Grid {
+  return fromArt([
+    "2222222222222222",
+    "2111222222221112",
+    "2133122222213312",
+    "2133312222133312",
+    "2213331221333122",
+    "2221333113331222",
+    "2222133333312222",
+    "2222213333122222",
+    "2222213333122222",
+    "2222133333312222",
+    "2221333113331222",
+    "2213331221333122",
+    "2133312222133312",
+    "2133122222213312",
+    "2111222222221112",
+    "2222222222222222",
+  ]);
 }
 
 /**
@@ -251,9 +253,7 @@ function asphalt(): Grid {
 // 並び順は src/terrain.h の T_* と一致させる
 const BG = [grass(), forest(), mountain(), rock(), water(),
   building(), sand(), wetland(),
-  ...SHAPES.map((arms) => pathArt(arms, "road")),            // 道路 11 種 (server/rail.ts の SHAPES の並び)
-  ...SHAPES.map((arms) => pathArt(arms, "rail")),            // 線路 11 種
-  crossing(ARM_E | ARM_W), crossing(ARM_S | ARM_N),          // 踏切 (線路が横 / 縦)
+  road(), rail(), crossing(),
   station(), airport(), asphalt()];
 
 // ---- プレイヤー (上半身 pal0: 1=髪 2=肌 3=赤キャップ / 下半身 pal1: 1=白 2=ジーンズ 3=肌) ----

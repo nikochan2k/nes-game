@@ -8,7 +8,7 @@ import { scanPbf } from "./osmpbf";
 import { OsmSource } from "./osmsource";
 import { assembleChains, landFromCoast } from "./coast";
 import { fillRings, lineCells, linePathThin } from "./rasterize";
-import { ARM_E, ARM_N, ARM_S, ARM_W, SHAPES, armsOf, crossingFor, normArms, railTile, roadTile, shapeOf } from "./rail";
+import { ARM_E, ARM_N, ARM_S, ARM_W, armsOf, crossingFor, normArms } from "./rail";
 import { readPolygons } from "./shapefile";
 import * as T from "./terrain";
 import {
@@ -397,15 +397,15 @@ describe("小さな輪を埋める・4 連結にする", () => {
   });
 });
 
-describe("道路・線路のタイル (server/rail.ts)", () => {
-  test("11 種: 直線 2 + 曲がり 4 + T 字 4 + 十字 1。番号は重ならない", () => {
-    expect(SHAPES.length).toBe(11);
-    expect(new Set(SHAPES).size).toBe(11);
-    expect(new Set(SHAPES.map((a) => railTile(a))).size).toBe(10);      // 線路は ┼ を使わない
-    expect(roadTile(15)).toBe(T.T_ROAD + 10);
-    expect(railTile(15)).toBe(railTile(ARM_E | ARM_S | ARM_W));      // 線路に ┼ はない
-    expect(T.T_ROAD + T.N_SHAPES).toBe(T.T_RAIL);
-    expect(T.T_RAIL + T.N_SHAPES).toBe(T.T_CROSSING_H);
+describe("道路・線路の判定 (server/rail.ts)", () => {
+  test("地形 ID の並び (単一タイル)", () => {
+    expect(T.T_ROAD).toBe(8);
+    expect(T.T_RAIL).toBe(9);
+    expect(T.T_CROSSING).toBe(10);
+    expect(T.T_STATION).toBe(11);
+    expect(T.T_AIRPORT).toBe(12);
+    expect(T.T_ASPHALT).toBe(13);
+    expect(T.T_COUNT).toBe(14);
   });
 
   test("行き止まり (0 または 1 方向) は、その軸の直線", () => {
@@ -415,7 +415,6 @@ describe("道路・線路のタイル (server/rail.ts)", () => {
     expect(normArms(ARM_N)).toBe(ARM_S | ARM_N);
     expect(normArms(ARM_S)).toBe(ARM_S | ARM_N);
     expect(normArms(ARM_E | ARM_S)).toBe(ARM_E | ARM_S);
-    expect(shapeOf(ARM_E | ARM_S | ARM_W | ARM_N)).toBe(10);
   });
 
   test("隣の有無からつながる方向を求める", () => {
@@ -677,29 +676,29 @@ describe("ビルド全体 (合成データ → world.sqlite → OsmSource)", () 
     expect(Math.hypot(st![0] - 202, st![1] - 222)).toBeLessThan(6);
     // 駅舎 (4x4 マス) のほかのマスは線路になるが、幅のある塊は細線化で中心線になり、駅のマスが線路のマスに載る
     let rails = 0;
-    for (let y = 218; y < 226; y++) for (let x = 198; x < 206; x++) if (c(x, y) >= T.T_RAIL && c(x, y) < T.T_RAIL + T.N_SHAPES) rails++;
+    for (let y = 218; y < 226; y++) for (let x = 198; x < 206; x++) if (c(x, y) === T.T_RAIL) rails++;
     expect(rails).toBeLessThan(16);
     expect(c(150, 100)).toBe(T.T_STATION);           // 点だけの駅
     expect(c(195, 215)).not.toBe(T.T_STATION);       // 敷地 (public_transport) は線路にしない
-    expect(c(195, 215)).not.toBe(railTile(ARM_E | ARM_W));
+    expect(c(195, 215)).not.toBe(T.T_RAIL);
     let stations = 0;
     for (let y = 205; y < 240; y++) for (let x = 185; x < 220; x++) if (c(x, y) === T.T_STATION) stations++;
     expect(stations).toBe(1);
   });
 
   test("道路・交差・踏切・高速道路", () => {
-    expect(c(45, 80)).toBe(roadTile(ARM_E | ARM_W));
-    expect(c(60, 70)).toBe(roadTile(ARM_S | ARM_N));
-    expect(c(60, 80)).toBe(roadTile(15));                    // 交差 ┼
-    expect(c(30, 70)).toBe(railTile(ARM_S | ARM_N));
-    expect(c(30, 80)).toBe(T.T_CROSSING_V);
+    expect(c(45, 80)).toBe(T.T_ROAD);
+    expect(c(60, 70)).toBe(T.T_ROAD);
+    expect(c(60, 80)).toBe(T.T_ROAD);
+    expect(c(30, 70)).toBe(T.T_RAIL);
+    expect(c(30, 80)).toBe(T.T_CROSSING);
     expect(src.flags(18, X0 + 30, Y0 + 80)).toBe(T.F_ROAD_TOO);
-    expect(c(50, 120)).toBe(roadTile(ARM_E | ARM_W));
+    expect(c(50, 120)).toBe(T.T_ROAD);
   });
 
   test("川と橋", () => {
     expect(c(80, 30)).toBe(T.T_WATER);
-    expect(c(80, 140)).toBe(roadTile(ARM_E | ARM_W));       // 川の上の道路
+    expect(c(80, 140)).toBe(T.T_ROAD);       // 川の上の道路
   });
 
   test("湖: multipolygon の穴は水にならない", () => {

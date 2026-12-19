@@ -8,7 +8,7 @@
 import { Database } from "bun:sqlite";
 import { inflateSync } from "node:zlib";
 import type { Source } from "./mapserver";
-import { armsOf, crossingFor, railTile, roadTile } from "./rail";
+import { armsOf, crossingFor } from "./rail";
 import * as T from "./terrain";
 import {
   B3_CLIFF, B3_HWY, B3_RAIL_UNDER, RAIL_CLASS_MASK, RAIL_NO_E, RAIL_NO_S, B3_ROAD_UNDER, B3_SLOPE_SHIFT, CLASSES, SLOPE_MOUNTAIN, SLOPE_ROCK,
@@ -347,15 +347,14 @@ export class OsmSource implements Source {
     }
     const road = (f & (F_ROAD | F_HWY)) !== 0, rail = (f & F_RAIL) !== 0;
     if (rail) {
-      const ra = this.armsAt(z, w, x, y, F_RAIL);
       if (road) {                         // 重なり: 直交する直線の踏切だけ絵にする。それ以外は線路を優先する
-        const c = crossingFor(ra, this.armsAt(z, w, x, y, F_ROAD | F_HWY));
-        if (c) return c === "V" ? T.T_CROSSING_V : T.T_CROSSING_H;
+        const c = crossingFor(this.armsAt(z, w, x, y, F_RAIL), this.armsAt(z, w, x, y, F_ROAD | F_HWY));
+        if (c) return T.T_CROSSING;
       }
-      return railTile(ra);
+      return T.T_RAIL;
     }
     if (road) {
-      return roadTile(this.armsAt(z, w, x, y, F_ROAD | F_HWY));
+      return T.T_ROAD;
     }
     return base;
   }

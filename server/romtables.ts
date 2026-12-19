@@ -21,10 +21,8 @@ export function loadRomTables(): { palette: number[]; tilePal: number[] } {
 
 /** 地形 ID の名前 (server/terrain.ts と同じ並び)。診断の表示用。 */
 export function terrainName(id: number): string {
-  const fixed = ["草", "森", "山", "岩山", "水", "建物", "砂", "湿地", "道路"];
-  if (id < fixed.length) return fixed[id];
-  if (id < fixed.length + 20) return `線路${id - fixed.length}`;
-  return ["踏切(横)", "踏切(縦)", "駅"][id - fixed.length - 20] ?? `ID${id}`;
+  const names = ["草", "森", "山", "岩山", "水", "建物", "砂", "湿地", "道路", "線路", "踏切", "駅", "空港", "アスファルト"];
+  return names[id] ?? `ID${id}`;
 }
 
 /**

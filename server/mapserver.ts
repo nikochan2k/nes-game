@@ -20,8 +20,7 @@ import { existsSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { OsmSource } from "./osmsource";
 
-import { T_ROCK, T_WATER, T_MOUNTAIN, T_FOREST, T_GRASS } from "./terrain";
-import { ARM_E, ARM_N, ARM_S, ARM_W, roadTile } from "./rail";
+import { T_ROCK, T_WATER, T_MOUNTAIN, T_FOREST, T_GRASS, T_ROAD } from "./terrain";
 
 export * from "./terrain";
 
@@ -111,14 +110,8 @@ export class SyntheticSource implements Source {
       t = T_GRASS;
     }
     if (z >= 9) {               // 拡大すると 32 マスおきに道路が通る
-      if (x % 32 === 0 && y % 32 === 0) {
-        return roadTile(ARM_E | ARM_S | ARM_W | ARM_N);
-      }
-      if (x % 32 === 0) {
-        return roadTile(ARM_S | ARM_N);
-      }
-      if (y % 32 === 0) {
-        return roadTile(ARM_E | ARM_W);
+      if (x % 32 === 0 || y % 32 === 0) {
+        return T_ROAD;
       }
     }
     return t;

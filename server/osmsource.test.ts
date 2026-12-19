@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as T from "./terrain";
 import { OsmSource } from "./osmsource";
-import { ARM_E, ARM_N, ARM_S, ARM_W, SHAPES, railTile, roadTile } from "./rail";
 import {
   B3_CLIFF, B3_RAIL_UNDER, B3_ROAD_UNDER, B3_HWY, B3_SLOPE_SHIFT, BLOCK_SIZE, CELLS, classId, createDb, writeBlock,
 } from "./worlddb";
@@ -97,28 +96,28 @@ afterAll(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-const isRoad = (id: number) => id >= T.T_ROAD && id < T.T_ROAD + T.N_SHAPES;
+const isRoad = (id: number) => id === T.T_ROAD;
 const c18 = (lx: number, ly: number, bx = 0) => src.cell(18, X0 + bx * 256 + lx, Y0 + ly);
 
 describe("OsmSource z18", () => {
-  test("道路は、上下左右につながる方向のタイル (罫線スタイル)", () => {
-    expect(c18(5, 10)).toBe(roadTile(ARM_E | ARM_W));        // 横の道路 ─
-    expect(c18(20, 5)).toBe(roadTile(ARM_S | ARM_N));        // 縦の道路 │
-    expect(c18(20, 10)).toBe(roadTile(15));                  // 交差 ┼
-    expect(c18(0, 10)).toBe(roadTile(ARM_E | ARM_W));        // 行き止まり (端) は、その軸の直線
+  test("道路は単一タイル T_ROAD", () => {
+    expect(c18(5, 10)).toBe(T.T_ROAD);
+    expect(c18(20, 5)).toBe(T.T_ROAD);
+    expect(c18(20, 10)).toBe(T.T_ROAD);
+    expect(c18(0, 10)).toBe(T.T_ROAD);
     expect(c18(140, 140)).toBe(T.T_GRASS);
   });
 
   test("橋: 水の上の道路", () => {
-    expect(c18(45, 10)).toBe(roadTile(ARM_E | ARM_W));
-    expect(c18(60, 10)).toBe(roadTile(ARM_E | ARM_W));
+    expect(c18(45, 10)).toBe(T.T_ROAD);
+    expect(c18(60, 10)).toBe(T.T_ROAD);
     expect(c18(45, 5)).toBe(T.T_GRASS);
     expect(c18(45, 9)).toBe(T.T_WATER);
   });
 
   test("線路と踏切 (直交する直線だけ踏切の絵。重なったマスは「道路でもある」)", () => {
-    expect(c18(100, 5)).toBe(railTile(ARM_S | ARM_N));       // 縦 (南北)
-    expect(c18(100, 10)).toBe(T.T_CROSSING_V);               // 線路が縦、道路が横
+    expect(c18(100, 5)).toBe(T.T_RAIL);
+    expect(c18(100, 10)).toBe(T.T_CROSSING);                 // 線路が縦、道路が横
     expect(src.flags(18, X0 + 100, Y0 + 10)).toBe(T.F_ROAD_TOO);
     expect(src.flags(18, X0 + 100, Y0 + 5)).toBe(0);         // 線路だけ
     expect(src.flags(18, X0 + 5, Y0 + 10)).toBe(0);          // 道路だけ
@@ -128,26 +127,25 @@ describe("OsmSource z18", () => {
   });
 
   test("高速道路も道路と同じ", () => {
-    expect(c18(50, 30)).toBe(roadTile(ARM_E | ARM_W));
-    expect(c18(5, 30)).toBe(roadTile(ARM_E | ARM_W));
+    expect(c18(50, 30)).toBe(T.T_ROAD);
+    expect(c18(5, 30)).toBe(T.T_ROAD);
   });
 
-  test("線路は、つながる方向 (上下左右) のタイルで描く。行き止まりは直線、斜めはない", () => {
-    expect(c18(150, 150)).toBe(railTile(ARM_E | ARM_S));     // 東・南 (┌)
-    expect(c18(151, 150)).toBe(railTile(ARM_E | ARM_W));     // 西だけにつながる端は、横の直線
-    expect(c18(150, 151)).toBe(railTile(ARM_S | ARM_N));
-    expect(c18(160, 160)).toBe(railTile(ARM_W | ARM_N));     // 西・北 (┘)
-    expect(c18(180, 100)).toBe(railTile(ARM_E | ARM_S | ARM_W));   // T 字 (西・東・南) ┬
-    expect(c18(179, 100)).toBe(railTile(ARM_E | ARM_W));
+  test("線路は単一タイル T_RAIL", () => {
+    expect(c18(150, 150)).toBe(T.T_RAIL);
+    expect(c18(151, 150)).toBe(T.T_RAIL);
+    expect(c18(150, 151)).toBe(T.T_RAIL);
+    expect(c18(160, 160)).toBe(T.T_RAIL);
+    expect(c18(180, 100)).toBe(T.T_RAIL);
+    expect(c18(179, 100)).toBe(T.T_RAIL);
   });
 
-  test("階段状の線路: └┐ の連なりになる", () => {
-    expect(c18(170, 170)).toBe(railTile(ARM_E | ARM_W));     // 端 (東だけ)
-    expect(c18(171, 170)).toBe(railTile(ARM_S | ARM_W));     // ┐
-    expect(c18(171, 171)).toBe(railTile(ARM_N | ARM_E));     // └
-    expect(c18(172, 171)).toBe(railTile(ARM_S | ARM_W));     // ┐
-    expect(c18(172, 172)).toBe(railTile(ARM_S | ARM_N));     // 端 (北だけ)
-    expect(SHAPES.length).toBe(T.N_SHAPES);
+  test("階段状の線路も単一タイル T_RAIL", () => {
+    expect(c18(170, 170)).toBe(T.T_RAIL);
+    expect(c18(171, 170)).toBe(T.T_RAIL);
+    expect(c18(171, 171)).toBe(T.T_RAIL);
+    expect(c18(172, 171)).toBe(T.T_RAIL);
+    expect(c18(172, 172)).toBe(T.T_RAIL);
   });
 
   test("駅", () => {
@@ -176,9 +174,8 @@ describe("OsmSource z18", () => {
     expect(src.cell(18, X0, -1)).toBe(T.T_ROCK);
   });
 
-  test("ブロックの境目をまたいで向きが決まる", () => {
-    // 右端の道路は、隣のブロック (x=256) の道路とつながる
-    expect(c18(255, 10)).toBe(roadTile(ARM_E | ARM_W));
+  test("ブロックの境目をまたいで道路になる", () => {
+    expect(c18(255, 10)).toBe(T.T_ROAD);
   });
 });
 
@@ -193,7 +190,7 @@ describe("OsmSource 集約", () => {
   });
 
   test("z16: 同じ子マスに道路と線路があれば、重なり (線路と直交する直線なら踏切)", () => {
-    expect(src.cell(16, (X0 + 100) / 4, Y0 / 4 + 2)).toBe(T.T_CROSSING_V);   // (100,10) を含む
+    expect(src.cell(16, (X0 + 100) / 4, Y0 / 4 + 2)).toBe(T.T_CROSSING);     // (100,10) を含む
   });
 
   test("z11: 全マスが山の斜面なら山", () => {
