@@ -45,7 +45,7 @@ enum { MENU_NONE, MENU_CMD, MENU_WARP };
 #define CMD_Y  2
 #define CMD_W  7
 #define CMD_H  3
-#define WARP_X 10
+#define WARP_X 2
 #define WARP_Y 2
 #define WARP_W 12
 #define WARP_H 4
@@ -465,6 +465,7 @@ static void update_menu(unsigned char pad)
     prev_pad = pad;
     if (menu_state == MENU_CMD) {
         if (pressed & PAD_A) {
+            menu_close_window(0);
             warp_cursor = 0;
             menu_open_window(1);
             menu_state = MENU_WARP;
@@ -488,6 +489,7 @@ static void update_menu(unsigned char pad)
             reload = 1;
         } else if (pressed & PAD_B) {
             menu_close_window(1);
+            menu_open_window(0);
             menu_state = MENU_CMD;
         }
     }
