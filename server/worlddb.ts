@@ -119,6 +119,11 @@ CREATE TABLE IF NOT EXISTS block (
 -- data は deflate した 256*256*3 バイト (道路の種別、線路の種別、byte3 のうち高速道路・隠れた道路・隠れた線路のビット)。線のないブロックは行を作らない
 CREATE TABLE IF NOT EXISTS line17 (bx INTEGER NOT NULL, by INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (bx, by)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS station (
+  x INTEGER NOT NULL, y INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  PRIMARY KEY (x, y)
+) WITHOUT ROWID;
 `;
 
 export function createDb(path: string): Database {
@@ -198,4 +203,16 @@ export function writeLine17(db: Database, bx: number, by: number, cells: Uint8Ar
   if (cells.length !== CELLS * 3) throw new Error("line17 block must be 256*256*3 bytes");
   if (cells.every((v) => v === 0)) return;
   db.prepare("INSERT OR REPLACE INTO line17 (bx, by, data) VALUES (?, ?, ?)").run(bx, by, deflateSync(cells));
+}
+
+/** 駅名テーブル (z18 マス座標 -> ひらがな駅名) をまとめて書く。 */
+export function writeStations(db: Database, rows: { x: number; y: number; name: string }[]): void {
+  const ins = db.prepare("INSERT OR REPLACE INTO station (x, y, name) VALUES (?, ?, ?)");
+  db.transaction(() => {
+    for (const r of rows) {
+      if (r.name.length > 0) {
+        ins.run(r.x, r.y, r.name);
+      }
+    }
+  })();
 }

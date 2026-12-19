@@ -71,6 +71,8 @@ export class OsmSource implements Source {
   private db: Database;
   private blockQ;
   private line17Q: ReturnType<Database["query"]> | null = null;   // z17 の線の層がある DB のみ
+  private stationQ: ReturnType<Database["query"]> | null = null;  // station テーブルがある DB のみ
+  private stationRangeQ: ReturnType<Database["query"]> | null = null;
   private lines17 = new Map<number, Uint8Array | null>();
   private repQ;
   private rank = new Uint8Array(256);       // osm_class.id → rank
@@ -91,6 +93,10 @@ export class OsmSource implements Source {
       "SELECT area, area_pct, road, rail, motorway, mount_pct, rock_pct FROM block WHERE bx = ? AND by = ?");
     if (this.db.query("SELECT 1 FROM sqlite_master WHERE name = 'line17'").get() && this.db.query("SELECT 1 FROM line17 LIMIT 1").get()) {
       this.line17Q = this.db.query("SELECT data FROM line17 WHERE bx = ? AND by = ?");
+    }
+    if (this.db.query("SELECT 1 FROM sqlite_master WHERE name = 'station'").get()) {
+      this.stationQ = this.db.query("SELECT name FROM station WHERE x = ? AND y = ?");
+      this.stationRangeQ = this.db.query("SELECT name FROM station WHERE x >= ? AND x <= ? AND y >= ? AND y <= ? LIMIT 1");
     }
     let water = 0;
     for (const row of this.db.query("SELECT id, kind, key, value, rank FROM osm_class").all() as any[]) {
@@ -347,5 +353,24 @@ export class OsmSource implements Source {
     if ((f >> F_BASE_SHIFT) === T.T_STATION || (f >> F_BASE_SHIFT) === T.T_AIRPORT) return 0;
     const road = (f & (F_ROAD | F_HWY)) !== 0, rail = (f & F_RAIL) !== 0;
     return ((rail && road) || (f & F_ROAD_UNDER) ? T.F_ROAD_TOO : 0) | ((f & F_RAIL_UNDER) ? T.F_RAIL_TOO : 0);
+  }
+
+  /** 座標 (z, x, y) にある駅名 (ひらがな) を返す。なければ null。 */
+  stationName(z: number, x: number, y: number): string | null {
+    if (!this.stationQ || !this.stationRangeQ) return null;
+    const w = 1 << (z + 4);
+    if (y < 0 || y >= w) return null;
+    x = ((x % w) + w) % w;
+    if (z === 18) {
+      const row = this.stationQ.get(x, y) as { name: string } | null;
+      if (row) return row.name;
+      // 駅のマスは描画時に近くの線路マスへ寄ることがあるため、少し広げて探す
+      const near = this.stationRangeQ.get(x - 8, x + 8, y - 8, y + 8) as { name: string } | null;
+      return near?.name ?? null;
+    }
+    const scale = 1 << (18 - z);
+    const x0 = x * scale, y0 = y * scale;
+    const row = this.stationRangeQ.get(x0, x0 + scale - 1, y0, y0 + scale - 1) as { name: string } | null;
+    return row?.name ?? null;
   }
 }

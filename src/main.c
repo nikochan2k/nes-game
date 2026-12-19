@@ -51,6 +51,13 @@ enum { MENU_NONE, MENU_CMD, MENU_WARP };
 #define WARP_H 4
 #define WARP_COUNT 2
 
+/* 駅名ウィンドウの配置 (画面下部 8x8 タイル座標) */
+#define ST_X     2
+#define ST_Y     24
+#define ST_H     3
+#define ST_MAX   14
+#define ST_W_MAX (ST_MAX + 2)
+
 extern void wait_vblank(void);
 
 /* BG パレット: 0=緑 (草/森/山) 1=黄/赤 (砂/建物) 2=黒/灰/白 (岩山/道路/線路/踏切/駅) 3=青/黄緑 (水/湿地)
@@ -110,8 +117,12 @@ static unsigned char attr_shadow[256];   /* 属性テーブルの控え (NT0..3 
 static unsigned char menu_state;
 static unsigned char cmd_cursor;
 static unsigned char warp_cursor;
-static unsigned char cmd_saved[CMD_W * CMD_H];
-static unsigned char warp_saved[WARP_W * WARP_H];
+static unsigned char menu_saved[WARP_W * WARP_H]; /* CMD / WARP / 駅名で排他共用 */
+static unsigned char st_buf[ST_MAX];
+static unsigned char st_len;
+static unsigned char st_shown_w;
+static unsigned char st_check;       /* 0=済, 1=足元判定待ち(vblank), 2=名前取得待ち */
+static unsigned char st_is_station;
 
 /* コマンドメニュー項目: いどう */
 static const unsigned char str_idou[] = { T_CH_I, T_CH_DO, T_CH_U, 0 };
@@ -257,20 +268,29 @@ static void stream_cells(unsigned char max)
     }
 }
 
-/* 通行可否の判定要求を処理する。vblank 内で呼ぶ。 */
+/* 通行可否の判定要求と足元の駅判定を処理する。vblank 内で呼ぶ。 */
 static void probe_run(void)
 {
     unsigned char t;
+    unsigned addr;
 
-    if (probe != PROBE_REQ) {
-        return;
+    if (probe == PROBE_REQ) {
+        PPU_ADDR = probe_addr >> 8;
+        PPU_ADDR = (unsigned char)probe_addr;
+        t = PPU_DATA;                   /* 1 回目は読み捨て */
+        t = PPU_DATA >> 2;
+        /* とりあえず岩山・水 (海) 以外はすべて通行可 */
+        probe = (t == T_ROCK || t == T_WATER) ? PROBE_BLOCKED : PROBE_OK;
     }
-    PPU_ADDR = probe_addr >> 8;
-    PPU_ADDR = (unsigned char)probe_addr;
-    t = PPU_DATA;                   /* 1 回目は読み捨て */
-    t = PPU_DATA >> 2;
-    /* とりあえず岩山・水 (海) 以外はすべて通行可 */
-    probe = (t == T_ROCK || t == T_WATER) ? PROBE_BLOCKED : PROBE_OK;
+    if (st_check == 1) {
+        addr = cell_addr(cx & (RING_W - 1), sy_slot);
+        PPU_ADDR = addr >> 8;
+        PPU_ADDR = (unsigned char)addr;
+        t = PPU_DATA;                   /* 1 回目は読み捨て */
+        t = PPU_DATA >> 2;
+        st_is_station = (t == T_STATION);
+        st_check = 2;
+    }
 }
 
 /* vblank 内で呼ぶ */
@@ -351,7 +371,7 @@ static void menu_open_window(unsigned char is_warp)
     unsigned char y = is_warp ? WARP_Y : CMD_Y;
     unsigned char w = is_warp ? WARP_W : CMD_W;
     unsigned char h = is_warp ? WARP_H : CMD_H;
-    unsigned char *saved = is_warp ? warp_saved : cmd_saved;
+    unsigned char *saved = menu_saved;
     unsigned char sidx[MBATCH_MAX];
     unsigned char ry, rx, tx, ty, nt, lx, ly, ab, sh;
     unsigned char n = 0, i;
@@ -405,7 +425,7 @@ static void menu_close_window(unsigned char is_warp)
     unsigned char y = is_warp ? WARP_Y : CMD_Y;
     unsigned char w = is_warp ? WARP_W : CMD_W;
     unsigned char h = is_warp ? WARP_H : CMD_H;
-    const unsigned char *saved = is_warp ? warp_saved : cmd_saved;
+    const unsigned char *saved = menu_saved;
     unsigned char ry, rx, tx, ty, nt, lx, ly, ab;
     unsigned char n = 0;
     unsigned addr, aaddr;
@@ -444,6 +464,126 @@ static void menu_close_window(unsigned char is_warp)
     }
 }
 
+static unsigned char station_tile(unsigned char ry, unsigned char rx, unsigned char w_last)
+{
+    unsigned char idx;
+    if (ry == 0) {
+        if (rx == 0)      return T_CH_BOX_TL;
+        if (rx == w_last) return T_CH_BOX_TR;
+        return T_CH_BOX_T;
+    }
+    if (ry == (ST_H - 1)) {
+        if (rx == 0)      return T_CH_BOX_BL;
+        if (rx == w_last) return T_CH_BOX_BR;
+        return T_CH_BOX_B;
+    }
+    if (rx == 0)      return T_CH_BOX_L;
+    if (rx == w_last) return T_CH_BOX_R;
+    idx = rx - 1;
+    return (idx < st_len) ? st_buf[idx] : T_CH_SPACE;
+}
+
+static void station_show(void)
+{
+    unsigned char w = st_len + 2;
+    unsigned char w_last;
+    unsigned char sidx[MBATCH_MAX];
+    unsigned char ry, rx, tx, ty, nt, lx, ly, ab, sh;
+    unsigned char n = 0, i;
+    unsigned addr, aaddr;
+    unsigned char *q;
+
+    if (w & 1) {
+        ++w;                        /* 属性ブロック (2x2) の境界に揃える */
+    }
+    w_last = w - 1;
+    for (ry = 0; ry < ST_H; ++ry) {
+        for (rx = 0; rx < w; ++rx) {
+            addr = screen_tile_addr(ST_X + rx, ST_Y + ry, &tx, &ty);
+            nt = tx >> 5;
+            lx = tx & 31;
+            ly = ty;
+            if (ty >= 30) {
+                nt |= 2;
+                ly = ty - 30;
+            }
+            ab = ((ly >> 2) << 3) + (lx >> 2);
+            sh = ((ly & 2) << 1) | (lx & 2);
+            aaddr = 0x23C0 + ((unsigned)nt << 10) + ab;
+
+            q = queue + n * MREC;
+            q[0] = addr >> 8;
+            q[1] = (unsigned char)addr;
+            q[2] = station_tile(ry, rx, w_last);
+            q[3] = aaddr >> 8;
+            q[4] = (unsigned char)aaddr;
+            q[5] = (unsigned char)~(3 << sh);
+            q[6] = (unsigned char)(2 << sh);
+            q[7] = 0;
+            sidx[n] = ry * w + rx;
+            ++n;
+
+            if (n == MBATCH_MAX || (ry == (ST_H - 1) && rx == w_last)) {
+                queue_n = n;
+                wait_vblank();
+                flush_menu_open();
+                apply_scroll();
+                for (i = 0; i < n; ++i) {
+                    menu_saved[sidx[i]] = queue[i * MREC + 7];
+                }
+                n = 0;
+            }
+        }
+    }
+    st_shown_w = w;
+}
+
+static void station_hide(void)
+{
+    unsigned char w = st_shown_w;
+    unsigned char w_last = w - 1;
+    unsigned char ry, rx, tx, ty, nt, lx, ly, ab;
+    unsigned char n = 0;
+    unsigned addr, aaddr;
+    unsigned char *q;
+
+    if (!w) {
+        return;
+    }
+    for (ry = 0; ry < ST_H; ++ry) {
+        for (rx = 0; rx < w; ++rx) {
+            addr = screen_tile_addr(ST_X + rx, ST_Y + ry, &tx, &ty);
+            nt = tx >> 5;
+            lx = tx & 31;
+            ly = ty;
+            if (ty >= 30) {
+                nt |= 2;
+                ly = ty - 30;
+            }
+            ab = ((ly >> 2) << 3) + (lx >> 2);
+            aaddr = 0x23C0 + ((unsigned)nt << 10) + ab;
+
+            q = queue + n * MREC;
+            q[0] = addr >> 8;
+            q[1] = (unsigned char)addr;
+            q[2] = menu_saved[ry * w + rx];
+            q[3] = aaddr >> 8;
+            q[4] = (unsigned char)aaddr;
+            q[5] = attr_shadow[(nt << 6) + ab];
+            ++n;
+
+            if (n == MBATCH_MAX || (ry == (ST_H - 1) && rx == w_last)) {
+                queue_n = n;
+                wait_vblank();
+                flush_menu_close();
+                apply_scroll();
+                n = 0;
+            }
+        }
+    }
+    st_shown_w = 0;
+}
+
 static void menu_draw_cursor(unsigned char x, unsigned char y, unsigned char row, unsigned char on)
 {
     unsigned addr = screen_tile_addr(x + 1, y + 1 + row, 0, 0);
@@ -471,6 +611,7 @@ static void update_menu(unsigned char pad)
         } else if (pressed & PAD_B) {
             menu_close_window(0);
             menu_state = MENU_NONE;
+            st_check = 1;           /* 駅上なら駅名を再表示 */
         }
     } else if (menu_state == MENU_WARP) {
         if (pressed & PAD_UP) {
@@ -579,6 +720,9 @@ static void update_player(unsigned char pad)
 
     if (ox || oy) {
         advance();
+        if (!(ox || oy)) {
+            st_check = 1;           /* 1 マス歩き終わった */
+        }
     }
     if (ox || oy) {
         return;                     /* 歩行中 */
@@ -588,6 +732,9 @@ static void update_player(unsigned char pad)
         if (job_done >= job_n) {
             prev_pad = pad;
             probe = PROBE_NONE;
+            if (st_shown_w) {
+                station_hide();     /* menu_saved を共用するため先に消す */
+            }
             cmd_cursor = 0;
             menu_open_window(0);
             menu_state = MENU_CMD;
@@ -618,6 +765,9 @@ static void update_player(unsigned char pad)
             return;                 /* 前のジョブが終わるまで待つ */
         }
         probe = PROBE_NONE;
+        if (st_shown_w) {
+            station_hide();
+        }
         begin_step(want);
         advance();
         return;
@@ -683,6 +833,8 @@ static void reload_world(void)
     apply_scroll();
     PPU_MASK = 0x1E;
     reload = 0;
+    st_shown_w = 0;
+    st_check = 1;
 }
 
 void main(void)
@@ -717,6 +869,15 @@ void main(void)
         if (menu_state != MENU_NONE) {
             update_menu(read_pad());
         } else {
+            if (st_check == 2) {
+                st_check = 0;
+                if (st_is_station) {
+                    st_len = link_station(z, cx, cy, st_buf, ST_MAX);
+                    if (st_len > 0) {
+                        station_show();
+                    }
+                }
+            }
             update_player(read_pad());
         }
         if (reload) {

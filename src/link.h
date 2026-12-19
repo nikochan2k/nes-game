@@ -12,4 +12,9 @@
 void link_fetch(unsigned char z, unsigned long x, unsigned long y,
                 unsigned char vertical, unsigned char len, unsigned char *buf);
 
+/* 指定座標の駅名 (フォントタイル ID 列、最大 max_len バイト、末尾 0 パディング) を受け取り、
+ * 実際の文字数を返す。駅名がないか通信無効なら 0。 */
+unsigned char link_station(unsigned char z, unsigned long x, unsigned long y,
+                           unsigned char *buf, unsigned char max_len);
+
 #endif

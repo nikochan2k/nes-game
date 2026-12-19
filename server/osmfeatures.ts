@@ -291,9 +291,17 @@ export interface LoadOptions {
   log?: (msg: string) => void;                // 進行の表示
 }
 
+export interface StationNodeInfo {
+  x: number;
+  y: number;
+  name?: string;
+  nameJaHira?: string;
+}
+
 export interface Loaded {
   store: FeatureStore;
   stationNodes: [number, number][];           // 点だけで登録されている駅 (マス座標)。railway=station / halt
+  stationNames: StationNodeInfo[];            // 駅ノードの座標と名前タグ
   coast: Float64Array[];                      // 海岸線の鎖 (陸が進行方向の左)。マス座標
 }
 
@@ -353,6 +361,7 @@ export async function loadFeatures(pbf: string, opt: LoadOptions): Promise<Loade
   const wId = new Grow(Float64Array), wStart = new Grow(Int32Array), wLen = new Grow(Int32Array);
   const wInfo = new Grow(Uint32Array), wPrio = new Grow(Uint8Array), wGrp = new Grow(Uint16Array), wWide = new Grow(Uint8Array), refs = new Grow(Float64Array, 1 << 16);
   const stationNodes: [number, number][] = [];
+  const stationNames: StationNodeInfo[] = [];
   await scanPbf(pbf, {
     node(id, lat, lon) {
       if (inRange(lon, lat)) inBox!.set(id);
@@ -361,7 +370,13 @@ export async function loadFeatures(pbf: string, opt: LoadOptions): Promise<Loade
       // 駅は面ではなく点だけで登録されていることが多い (railway=station / halt、public_transport=station の鉄道駅)
       const isStation = tags.railway === "station" || tags.railway === "halt"
         || (tags.public_transport === "station" && tags.train === "yes");
-      if (isStation && inRange(lon, lat)) stationNodes.push([lonToX(lon), latToY(lat)]);
+      if (isStation && inRange(lon, lat)) {
+        const x = lonToX(lon), y = latToY(lat);
+        stationNodes.push([x, y]);
+        if (tags.name || tags["name:ja-Hira"]) {
+          stationNames.push({ x, y, name: tags.name, nameJaHira: tags["name:ja-Hira"] });
+        }
+      }
     },
     way(id, tags, r) {
       const isMember = memberWays.has(id);
@@ -471,6 +486,6 @@ export async function loadFeatures(pbf: string, opt: LoadOptions): Promise<Loade
   }).filter((c) => c.length >= 4);
   gc();
   log(`地物 ${store.count} (${mem()})`);
-  log(`駅のノード ${stationNodes.length} 個`);
-  return { store, coast, stationNodes };
+  log(`駅のノード ${stationNodes.length} 個 (名前あり ${stationNames.length} 個)`);
+  return { store, coast, stationNodes, stationNames };
 }

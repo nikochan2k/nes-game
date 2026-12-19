@@ -19,6 +19,7 @@
 import { existsSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { OsmSource } from "./osmsource";
+import { hiraganaToTiles } from "./fonttiles";
 
 import { T_ROCK, T_WATER, T_MOUNTAIN, T_FOREST, T_GRASS, T_ROAD } from "./terrain";
 
@@ -65,6 +66,8 @@ export interface Source {
   cell(z: number, x: number, y: number): number;
   /** 応答の上位 2bit (道路でもある・線路でもある。terrain.ts)。なければ 0。 */
   flags?(z: number, x: number, y: number): number;
+  /** 駅名 (ひらがな)。なければ null。 */
+  stationName?(z: number, x: number, y: number): string | null;
 }
 
 /** ノイズで作った仮の世界。ズームしても同じ場所が同じ地形になる。 */
@@ -124,26 +127,36 @@ export interface Request {
   y: number;
   vertical: boolean;
   n: number;
+  isStation?: boolean;
 }
 
 const u24 = (b: Uint8Array, i: number) => (b[i] << 16) | (b[i + 1] << 8) | b[i + 2];
 
 export function decodeRequest(req: Uint8Array): Request {
   const xo = req[7] >> 4, yo = req[7] & 15;
-  return {
-    z: req[0],
+  const isStation = (req[0] & 0x80) !== 0;
+  const base: Request = {
+    z: req[0] & 0x7f,
     x: u24(req, 1) * 16 + xo,
     y: u24(req, 4) * 16 + yo,
     vertical: (req[8] & 0x80) !== 0,
     n: req[8] & 0x3f,
   };
+  return isStation ? { ...base, isStation: true } : base;
 }
 
 export function answer(source: Source, req: Uint8Array): Uint8Array {
-  const { z, x, y, vertical, n } = decodeRequest(req);
+  const { z, x, y, vertical, n, isStation } = decodeRequest(req);
   const res = new Uint8Array(n);
   if (!(Z_MIN <= z && z <= Z_MAX)) {
-    return res.fill(T_ROCK);
+    return isStation ? res : res.fill(T_ROCK);
+  }
+  if (isStation) {
+    const name = source.stationName?.(z, x, y);
+    if (name) {
+      res.set(hiraganaToTiles(name, n));
+    }
+    return res;
   }
   for (let i = 0; i < n; i++) {
     const cx = vertical ? x : x + i, cy = vertical ? y + i : y;

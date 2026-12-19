@@ -4,6 +4,7 @@
   "type": "module",
   "devDependencies": {
     "@types/bun": "^1.4.4",
+    "lindera-wasm-nodejs-ipadic": "^2.0.0",
     "typescript": "^7.0.2"
   }
 }

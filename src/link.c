@@ -88,3 +88,19 @@ void link_fetch(unsigned char z, unsigned long x, unsigned long y,
         buf[i] = worldgen_cell((unsigned)x + (vertical ? 0 : i), (unsigned)y + (vertical ? i : 0));
     }
 }
+
+unsigned char link_station(unsigned char z, unsigned long x, unsigned long y,
+                           unsigned char *buf, unsigned char max_len)
+{
+    unsigned char i, n = 0;
+    if (link_dead || !serial_fetch(z | 0x80, x, y, 0, max_len, buf)) {
+        return 0;
+    }
+    for (i = 0; i < max_len; ++i) {
+        if (buf[i] == 0) {
+            break;
+        }
+        ++n;
+    }
+    return n;
+}

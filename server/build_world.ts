@@ -23,7 +23,8 @@ import { loadFeatures, xToLon, yToLat } from "./osmfeatures";
 import { readPolygons } from "./shapefile";
 import { allSpots, spotBbox } from "./spots";
 import { BLOCK_M, MERC, Painter, blockRange, airportMarkers, stationMarkers, type Land } from "./worldbuild";
-import { BLOCK_SIZE, createDb, writeBlock, writeLine17 } from "./worlddb";
+import { BLOCK_SIZE, createDb, writeBlock, writeLine17, writeStations } from "./worlddb";
+import { stationToHiragana } from "./kana";
 
 const DEFAULTS = {
   pbf: "data/osm/japan-latest.osm.pbf",
@@ -69,7 +70,7 @@ async function build(o: typeof DEFAULTS & { bboxes: Bbox[]; tile: number; margin
   for (const r of regions) console.log(`ブロック x ${r.bx0}..${r.bx1}, y ${r.by0}..${r.by1} (${(r.bx1 - r.bx0 + 1) * (r.by1 - r.by0 + 1)} 個)`);
 
   // 地物は各範囲のブロック全体 (+margin) を読む
-  const { store, coast, stationNodes } = await loadFeatures(o.pbf, { bbox: regions[0].box, bboxes: regions.map((r) => r.box), margin: o.margin, log: lap });
+  const { store, coast, stationNodes, stationNames } = await loadFeatures(o.pbf, { bbox: regions[0].box, bboxes: regions.map((r) => r.box), margin: o.margin, log: lap });
   const areas = store.areas(), lines = store.lines();
   const stations = stationMarkers(store, stationNodes);
   const airports = airportMarkers(store);
@@ -78,6 +79,26 @@ async function build(o: typeof DEFAULTS & { bboxes: Bbox[]; tile: number; margin
 
   mkdirSync("data", { recursive: true });
   const db = createDb(o.out);
+  const namedStations: { x: number; y: number; name: string }[] = [];
+  for (const [sx, sy] of stations) {
+    let best: typeof stationNames[number] | null = null;
+    let bestDist = 25;
+    for (const info of stationNames) {
+      const d = Math.hypot(info.x - sx, info.y - sy);
+      if (d < bestDist) {
+        bestDist = d;
+        best = info;
+      }
+    }
+    if (best) {
+      const hira = stationToHiragana(best.name, best.nameJaHira);
+      if (hira.length > 0) {
+        namedStations.push({ x: sx, y: sy, name: hira });
+      }
+    }
+  }
+  writeStations(db, namedStations);
+  lap(`駅名 ${namedStations.length} / ${stations.length} 個を保存`);
   const dem = o.noDem ? null : new Dem(o.dem);
   const painter = new Painter(o.tile);
   let blocks = 0;
