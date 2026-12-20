@@ -71,7 +71,10 @@ static const unsigned char tile_pal[] = {
     2,                          /* 線路 */
     2,                          /* 駅 */
     2,                          /* 空港 */
-    2                           /* アスファルト */
+    2,                          /* アスファルト */
+    3,                          /* 新幹線駅 (駅と同じ形状、青パレット) */
+    2,                          /* PA / SA (緑地＋白枠 P) */
+    2                           /* IC (緑地＋白枠 IC) */
 };
 
 static const unsigned char palette[32] = {
@@ -202,6 +205,9 @@ static void queue_cell(unsigned char sx, unsigned char sy, unsigned char t)
         nt |= 2;
         ly = sy - NT_H;
     }
+    if (t == T_SHINKANSEN) {
+        t = T_STATION;
+    }
     t <<= 2;
     hi = 0x20 + (nt << 2) + (ly >> 2);            /* ly * 64 + lx * 2 を 8bit で組む */
     lo = ((ly & 3) << 6) | (lx << 1);
@@ -288,7 +294,7 @@ static void probe_run(void)
         PPU_ADDR = (unsigned char)addr;
         t = PPU_DATA;                   /* 1 回目は読み捨て */
         t = PPU_DATA >> 2;
-        st_is_station = (t == T_STATION);
+        st_is_station = (t == T_STATION || t == T_SHINKANSEN || t == T_AIRPORT || t == T_PASA || t == T_IC);
         st_check = 2;
     }
 }

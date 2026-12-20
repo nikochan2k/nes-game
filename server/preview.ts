@@ -35,9 +35,10 @@ class Canvas {
   /** 地形 id の 16x16 の絵を、倍率 s で (ox, oy) に描く。 */
   tile(id: number, ox: number, oy: number, s: number) {
     const pal = tilePal[id] ?? 0;
+    const artId = id === 13 ? 10 : id;
     for (let y = 0; y < 16; y++) {
       for (let x = 0; x < 16; x++) {
-        const rgb = NES_RGB[palette[pal * 4 + tileArt(CHR, id, x, y)]] ?? [255, 0, 255];
+        const rgb = NES_RGB[palette[pal * 4 + tileArt(CHR, artId, x, y)]] ?? [255, 0, 255];
         for (let sy = 0; sy < s; sy++) for (let sx = 0; sx < s; sx++) this.data.set(rgb, ((oy + y * s + sy) * this.w + ox + x * s + sx) * 3);
       }
     }

@@ -36,18 +36,28 @@ const NONE = 1000;
 export const ROAD_MIN: [number, number][] = [[18, 1], [17, 60], [16, 60], [15, 70], [13, 80], [11, 90]];
 /** 線路。 */
 export const RAIL_MIN: [number, number][] = [[15, 1], [12, 70], [6, 90]];
+/** ズームごとの駅表示しきい値。routes >= 下限、または shinkansen === 1 なら表示。 */
+export const STATION_MIN: [number, { routes: number; shinkansen: boolean }][] = [
+  [15, { routes: 0, shinkansen: true }],    // z15〜18: 全駅
+  [14, { routes: 5, shinkansen: true }],    // z14: 主要駅 + 新幹線
+  [13, { routes: 10, shinkansen: true }],   // z13: 大規模乗換駅 + 新幹線
+  [12, { routes: 15, shinkansen: true }],   // z12: 大ターミナル + 新幹線
+  [11, { routes: NONE, shinkansen: true }], // z11: 新幹線駅のみ
+];
 
 const pick = (t: [number, number][], z: number) => t.find(([zmin]) => z >= zmin)?.[1] ?? NONE;
 /** この rank 以上の一般道路を出す。 */
 export const roadMin = (z: number) => pick(ROAD_MIN, z);
 /** この rank 以上の線路を出す。 */
 export const railMin = (z: number) => pick(RAIL_MIN, z);
+/** このズームで駅を出す条件。 */
+export const stationMin = (z: number) => STATION_MIN.find(([zmin]) => z >= zmin)?.[1] ?? { routes: NONE, shinkansen: false };
 const hwyShown = (_z: number) => true;      // 高速道路は全ズームで出す
 
 const ROCK_PCT = 30, MOUNT_PCT = 40;   // 集約時の割合のしきい値 (案)。8.2
 
 // ---- 1 マスの特徴 (ビットにして Map に入れる) ----
-const F_ROAD = 1, F_HWY = 2, F_RAIL = 4, F_ROAD_UNDER = 8, F_RAIL_UNDER = 16, F_NO_E = 32, F_NO_S = 64;     // 下 2 つ: 上の線に隠れて絵に出ない道路・線路が通るマス
+const F_ROAD = 1, F_HWY = 2, F_RAIL = 4, F_ROAD_UNDER = 8, F_RAIL_UNDER = 16, F_NO_E = 32, F_NO_S = 64, F_PREFER_ROAD = 128;     // 下 2 つ: 上の線に隠れて絵に出ない道路・線路が通るマス
 const F_BASE_SHIFT = 8;
 
 interface Block {
@@ -73,6 +83,11 @@ export class OsmSource implements Source {
   private line17Q: ReturnType<Database["query"]> | null = null;   // z17 の線の層がある DB のみ
   private stationQ: ReturnType<Database["query"]> | null = null;  // station テーブルがある DB のみ
   private stationRangeQ: ReturnType<Database["query"]> | null = null;
+  private stationShinkansenHitQ: ReturnType<Database["query"]> | null = null;
+  private stationFilterQ: ReturnType<Database["query"]> | null = null; // routes / shinkansen 列がある DB のみ
+  private highwayPoiQ: ReturnType<Database["query"]> | null = null;    // highway_poi テーブルがある DB のみ
+  private highwayPoiNameQ: ReturnType<Database["query"]> | null = null;
+  private airportNameQ: ReturnType<Database["query"]> | null = null;     // airport テーブルがある DB のみ
   private lines17 = new Map<number, Uint8Array | null>();
   private repQ;
   private rank = new Uint8Array(256);       // osm_class.id → rank
@@ -98,6 +113,33 @@ export class OsmSource implements Source {
       this.stationQ = this.db.query("SELECT name FROM station WHERE x = ? AND y = ?");
       this.stationRangeQ = this.db.query(
         "SELECT name FROM station WHERE x >= ? AND x <= ? AND y >= ? AND y <= ?"
+        + " ORDER BY (x - ?) * (x - ?) + (y - ?) * (y - ?) LIMIT 1",
+      );
+      const cols = new Set(
+        (this.db.query("PRAGMA table_info(station)").all() as { name: string }[]).map((c) => c.name),
+      );
+      if (cols.has("routes") && cols.has("shinkansen")) {
+        this.stationFilterQ = this.db.query(
+          "SELECT shinkansen FROM station WHERE x >= ? AND x <= ? AND y >= ? AND y <= ?"
+          + " AND (routes >= ? OR (? = 1 AND shinkansen = 1)) ORDER BY shinkansen DESC LIMIT 1",
+        );
+        this.stationShinkansenHitQ = this.db.query(
+          "SELECT 1 FROM station WHERE x >= ? AND x <= ? AND y >= ? AND y <= ? AND shinkansen = 1 LIMIT 1",
+        );
+      }
+    }
+    if (this.db.query("SELECT 1 FROM sqlite_master WHERE name = 'highway_poi'").get()) {
+      this.highwayPoiQ = this.db.query(
+        "SELECT kind FROM highway_poi WHERE x >= ? AND x <= ? AND y >= ? AND y <= ? AND kind <= ? ORDER BY kind ASC LIMIT 1",
+      );
+      this.highwayPoiNameQ = this.db.query(
+        "SELECT name FROM highway_poi WHERE x >= ? AND x <= ? AND y >= ? AND y <= ? AND kind <= ? AND name != ''"
+        + " ORDER BY kind ASC, (x - ?) * (x - ?) + (y - ?) * (y - ?) LIMIT 1",
+      );
+    }
+    if (this.db.query("SELECT 1 FROM sqlite_master WHERE name = 'airport'").get()) {
+      this.airportNameQ = this.db.query(
+        "SELECT name FROM airport WHERE x >= ? AND x <= ? AND y >= ? AND y <= ? AND name != ''"
         + " ORDER BY (x - ?) * (x - ?) + (y - ?) * (y - ?) LIMIT 1",
       );
     }
@@ -238,13 +280,20 @@ export class OsmSource implements Source {
     }
     const cells = blk.cells;
     if (!cells) {
-      return this.base(blk.area, false, false) << F_BASE_SHIFT;
+      let base = this.base(blk.area, false, false);
+      if (this.highwayPoiQ && z >= 12) {
+        const maxKind = z >= 14 ? 2 : 1;
+        const hwyRow = this.highwayPoiQ.get(x0, x0 + s - 1, y0, y0 + s - 1, maxKind) as { kind: number } | null;
+        if (hwyRow) base = hwyRow.kind === 1 ? T.T_PASA : T.T_IC;
+      }
+      return base << F_BASE_SHIFT;
     }
     const rmin = roadMin(z), tmin = railMin(z), hwy = hwyShown(z);
     const { rank, kind, counts } = this;
     counts.fill(0);
     let road = false, rail = false, hw = false, waterN = 0, roadUnder = false, railUnder = false;
-    let rockN = 0, mountN = 0, stationN = 0, stationId = 0, noE = false, noS = false;
+    let roadN = 0, railN = 0;
+    let rockN = 0, mountN = 0, stationN = 0, stationId = 0, airportN = 0, airportId = 0, noE = false, noS = false;
     for (let yy = y0; yy < y0 + s; yy++) {
       for (let xx = x0; xx < x0 + s; xx++) {
         const o = (((yy & 255) << 8) | (xx & 255)) * 4;
@@ -255,12 +304,14 @@ export class OsmSource implements Source {
         const rc = cells[o + 2] & RAIL_CLASS_MASK, t = rc !== 0 && rank[rc] >= tmin;
         if (s === 1) { if (cells[o + 2] & RAIL_NO_E) noE = true; if (cells[o + 2] & RAIL_NO_S) noS = true; }
         if (r) road = true;
-        if (t) rail = true;
+        if (t) { rail = true; railN++; }
         if (b3 & B3_ROAD_UNDER) roadUnder = true;
         if (b3 & B3_RAIL_UNDER) railUnder = true;
         if (hwy && (b3 & B3_HWY)) hw = true;
+        if (r || (hwy && (b3 & B3_HWY))) roadN++;
         if (k === K_WATER) waterN++;
-        if (k === K_STATION || k === K_AIRPORT) { stationN++; stationId = a; }
+        if (k === K_STATION) { stationN++; stationId = a; }
+        if (k === K_AIRPORT) { airportN++; airportId = a; }
         if (k !== K_BUILDING && k !== K_WATER && k !== K_WETLAND && k !== K_STATION && k !== K_AIRPORT && k !== K_ASPHALT) {
           const slope = (b3 >> B3_SLOPE_SHIFT) & 7;
           if (k === K_ROCK || (b3 & B3_CLIFF) || slope >= SLOPE_ROCK) {
@@ -282,16 +333,48 @@ export class OsmSource implements Source {
       }
     }
     const total = s * s;
-    // 駅は 1 つの駅に 1 マスだけなので、多数決では埋もれる。子マスに駅があれば駅にする
-    const area = stationN > 0 ? stationId : this.majority(counts);
+    // 空港は従来通り優先表示。駅は z15 以上は全駅、z11〜14 は路線数 / 新幹線フラグで絞り込む (旧 DB は全駅)
+    let showStation = false;
+    let isShinkansen = false;
+    if (stationN > 0) {
+      if (!this.stationFilterQ) {
+        showStation = true;
+      } else {
+        const sm = stationMin(z);
+        const row = this.stationFilterQ.get(
+          x0, x0 + s - 1, y0, y0 + s - 1, sm.routes, sm.shinkansen ? 1 : 0,
+        ) as { shinkansen: number } | null;
+        if (z >= 15) {
+          showStation = true;
+          isShinkansen = row?.shinkansen === 1;
+        } else {
+          showStation = row !== null;
+          isShinkansen = row?.shinkansen === 1;
+        }
+        // 新幹線駅マーカーの座標と実際の駅マスが 1 マスずれる場合があるため、現在マス ±1 z18 マスだけ青にする
+        if (showStation && !isShinkansen && this.stationShinkansenHitQ) {
+          isShinkansen = this.stationShinkansenHitQ.get(x0 - 1, x0 + s, y0 - 1, y0 + s) !== null;
+        }
+      }
+    }
+    const area = airportN > 0 ? airportId : showStation ? stationId : this.majority(counts);
     const rock = s <= 2 ? rockN > 0 : rockN * 100 >= ROCK_PCT * total;
     const mount = mountN * 100 >= MOUNT_PCT * total;
     void waterN;
-    const base = this.base(area, rock, mount);
+    let base = airportN === 0 && showStation && isShinkansen ? T.T_SHINKANSEN : this.base(area, rock, mount);
+    if (airportN === 0 && !showStation && this.highwayPoiQ && z >= 12) {
+      const maxKind = z >= 14 ? 2 : 1; // z14〜: PA/SA+IC、z12〜13: PA/SA のみ
+      const hwyRow = this.highwayPoiQ.get(x0, x0 + s - 1, y0, y0 + s - 1, maxKind) as { kind: number } | null;
+      if (hwyRow) {
+        base = hwyRow.kind === 1 ? T.T_PASA : T.T_IC;
+      }
+    }
     if (base === T.T_ASPHALT) road = false;         // 空港のアスファルトの上の道路は描かない (z18 は塗るときに除く。z17 以下はここで除く)
+    const preferRoad = z >= 11 && z <= 13 && (road || hw) && rail && roadN >= railN;
     return (base << F_BASE_SHIFT)
       | (road ? F_ROAD : 0) | (hw ? F_HWY : 0) | (rail ? F_RAIL : 0)
-      | (roadUnder ? F_ROAD_UNDER : 0) | (railUnder ? F_RAIL_UNDER : 0) | (noE ? F_NO_E : 0) | (noS ? F_NO_S : 0);
+      | (roadUnder ? F_ROAD_UNDER : 0) | (railUnder ? F_RAIL_UNDER : 0) | (noE ? F_NO_E : 0) | (noS ? F_NO_S : 0)
+      | (preferRoad ? F_PREFER_ROAD : 0);
   }
 
   /**
@@ -320,8 +403,10 @@ export class OsmSource implements Source {
     }
     const n = count * count, area = this.majority(weights);
     const rock = rockSum >= ROCK_PCT * n, mount = mountSum >= MOUNT_PCT * n;
+    const preferRoad = hw >= need && rail >= need;
     return (this.base(area, rock, mount) << F_BASE_SHIFT)
-      | (road >= need ? F_ROAD : 0) | (hw >= need ? F_HWY : 0) | (rail >= need ? F_RAIL : 0);
+      | (road >= need ? F_ROAD : 0) | (hw >= need ? F_HWY : 0) | (rail >= need ? F_RAIL : 0)
+      | (preferRoad ? F_PREFER_ROAD : 0);
   }
 
   cell(z: number, x: number, y: number): number {
@@ -332,8 +417,11 @@ export class OsmSource implements Source {
     x = ((x % w) + w) % w;
     const f = this.feat(z, x, y);
     const base = f >> F_BASE_SHIFT;
-    if (base === T.T_STATION || base === T.T_AIRPORT) {
-      return base;                 // 駅は道路や線路より優先 (1 つの駅に 1 マスだけ)
+    if (base === T.T_STATION || base === T.T_SHINKANSEN || base === T.T_AIRPORT || base === T.T_PASA || base === T.T_IC) {
+      return base;                 // 駅・空港・PA/SA・IC は道路や線路より優先
+    }
+    if ((f & F_PREFER_ROAD) !== 0) {
+      return T.T_ROAD;             // 低ズーム (z10〜13) の多数決・高速優先で道路を表示
     }
     if ((f & F_RAIL) !== 0) {
       return T.T_RAIL;             // 道路も重なるマスは F_ROAD_TOO で通れる (flags())
@@ -353,17 +441,46 @@ export class OsmSource implements Source {
     const w = 1 << (z + 4);
     if (y < 0 || y >= w) return 0;
     const f = this.feat(z, ((x % w) + w) % w, y);
-    if ((f >> F_BASE_SHIFT) === T.T_STATION || (f >> F_BASE_SHIFT) === T.T_AIRPORT) return 0;
+    const base = f >> F_BASE_SHIFT;
+    if (base === T.T_STATION || base === T.T_SHINKANSEN || base === T.T_AIRPORT || base === T.T_PASA || base === T.T_IC) return 0;
     const road = (f & (F_ROAD | F_HWY)) !== 0, rail = (f & F_RAIL) !== 0;
-    return ((rail && road) || (f & F_ROAD_UNDER) ? T.F_ROAD_TOO : 0) | ((f & F_RAIL_UNDER) ? T.F_RAIL_TOO : 0);
+    const preferRoad = (f & F_PREFER_ROAD) !== 0;
+    return ((!preferRoad && rail && road) || (f & F_ROAD_UNDER) ? T.F_ROAD_TOO : 0)
+      | ((preferRoad && rail) || (f & F_RAIL_UNDER) ? T.F_RAIL_TOO : 0);
   }
 
-  /** 座標 (z, x, y) にある駅名 (ひらがな) を返す。なければ null。 */
+  /** 座標 (z, x, y) にある駅名・空港名・PA/SA/IC名 (ひらがな) を返す。なければ null。 */
   stationName(z: number, x: number, y: number): string | null {
-    if (!this.stationQ || !this.stationRangeQ) return null;
     const w = 1 << (z + 4);
     if (y < 0 || y >= w) return null;
     x = ((x % w) + w) % w;
+    if (this.airportNameQ) {
+      const t = this.cell(z, x, y);
+      if (t === T.T_AIRPORT) {
+        const s = z <= 18 ? 1 << (18 - z) : 1;
+        const x0 = x * s, y0 = y * s;
+        const cx = x0 + (s >> 1), cy = y0 + (s >> 1);
+        const r = 4096;
+        const xMin = Math.min(x0, cx - r), xMax = Math.max(x0 + s - 1, cx + r);
+        const yMin = Math.min(y0, cy - r), yMax = Math.max(y0 + s - 1, cy + r);
+        const row = this.airportNameQ.get(xMin, xMax, yMin, yMax, cx, cx, cy, cy) as { name: string } | null;
+        if (row?.name) return row.name;
+      }
+    }
+    if (this.highwayPoiNameQ && z >= 12) {
+      const t = this.cell(z, x, y);
+      if (t === T.T_PASA || t === T.T_IC) {
+        const s = 1 << (18 - z);
+        const x0 = x * s, y0 = y * s;
+        const cx = x0 + (s >> 1), cy = y0 + (s >> 1);
+        const maxKind = z >= 14 ? 2 : 1;
+        const row = this.highwayPoiNameQ.get(
+          x0, x0 + s - 1, y0, y0 + s - 1, maxKind, cx, cx, cy, cy,
+        ) as { name: string } | null;
+        if (row?.name) return row.name;
+      }
+    }
+    if (!this.stationQ || !this.stationRangeQ) return null;
     if (z === 18) {
       const row = this.stationQ.get(x, y) as { name: string } | null;
       if (row) return row.name;

@@ -522,3 +522,375 @@ export async function loadFeatures(pbf: string, opt: LoadOptions): Promise<Loade
   log(`駅のノード ${stationNodes.length} 個 (名前あり ${stationNames.length} 個)`);
   return { store, coast, stationNodes, stationNames };
 }
+
+export interface StationStat {
+  x: number;
+  y: number;
+  routes: number;
+  shinkansen: boolean;
+}
+
+const RAIL_ROUTES = new Set(["train", "subway", "light_rail", "monorail"]);
+const SHINKANSEN_ROUTE_RE = /新幹線|Shinkansen|のぞみ|ひかり|こだま|はやぶさ|はやて|こまち|つばさ|やまびこ|なすの|とき|たにがわ|かがやき|はくたか|あさま/i;
+
+function normalizeRouteKey(id: number, rawName: string): string {
+  if (!rawName) return `id:${id}`;
+  const cleaned = rawName
+    .replace(/\s*\(.*?\)\s*/g, "")
+    .replace(/（.*?）/g, "")
+    .replace(/[：:].*$/, "")
+    .replace(/\s*(上り|下り|内回り|外回り|北行|南行|東行|西行|各駅停車|快速|特急|急行|通勤快速|準急|区間急行|普通|Inbound|Outbound).*$/i, "")
+    .trim();
+  return cleaned || `id:${id}`;
+}
+
+/**
+ * PBF から各駅ノードの接続路線数 (routes) と新幹線駅フラグ (shinkansen) を集計する。
+ * block の再生成は不要で、station テーブルの更新だけに使える。
+ */
+export async function loadStationStats(pbf: string, opt: { bbox?: [number, number, number, number]; bboxes?: [number, number, number, number][]; margin?: number; log?: (msg: string) => void } = {}): Promise<StationStat[]> {
+  const m = opt.margin ?? 0.05;
+  const boxes = (opt.bboxes ?? (opt.bbox ? [opt.bbox] : null))?.map((b) => [b[0] - m, b[1] - m, b[2] + m, b[3] + m]) ?? null;
+  const inRange = (lon: number, lat: number) => !boxes || boxes.some(([w, s, e, n]) => lon >= w && lon <= e && lat >= s && lat <= n);
+  const log = opt.log ?? (() => {});
+
+  const nodeToRoutes = new Map<number, Set<string>>();
+  const hsStopNodes = new Set<number>();
+  const neededStops = new Set<number>();
+  let routeCount = 0;
+
+  await scanPbf(pbf, {
+    relation(id, tags, members: Member[]) {
+      if (tags.type !== "route" || !RAIL_ROUTES.has(tags.route ?? "")) return;
+      const nodeIds: number[] = [];
+      for (const mem of members) {
+        if (mem.type === 0) nodeIds.push(mem.id);
+      }
+      if (nodeIds.length === 0) return;
+      routeCount++;
+      const key = normalizeRouteKey(id, tags.name ?? "");
+      const isHS = tags.route === "train" && (
+        tags.highspeed === "yes"
+        || tags.service === "high_speed"
+        || SHINKANSEN_ROUTE_RE.test(tags.name ?? "")
+      );
+      for (const nid of nodeIds) {
+        neededStops.add(nid);
+        let s = nodeToRoutes.get(nid);
+        if (!s) {
+          s = new Set();
+          nodeToRoutes.set(nid, s);
+        }
+        s.add(key);
+        if (isHS) hsStopNodes.add(nid);
+      }
+    },
+  });
+  log(`路線リレーション ${routeCount} 本 (停車ノード ${neededStops.size} 個、新幹線停車ノード ${hsStopNodes.size} 個)`);
+
+  interface RawSt { id: number; x: number; y: number; hsTag: boolean }
+  const rawStations: RawSt[] = [];
+  const stopCoords: { x: number; y: number; routes: Set<string>; isHS: boolean }[] = [];
+
+  await scanPbf(pbf, {
+    node(id, lat, lon) {
+      if (!neededStops.has(id) || !inRange(lon, lat)) return;
+      stopCoords.push({
+        x: lonToX(lon),
+        y: latToY(lat),
+        routes: nodeToRoutes.get(id)!,
+        isHS: hsStopNodes.has(id),
+      });
+    },
+    taggedNode(id, lat, lon, tags) {
+      const isStation = tags.railway === "station" || tags.railway === "halt"
+        || (tags.public_transport === "station" && tags.train === "yes");
+      if (!isStation || !inRange(lon, lat)) return;
+      const hsTag = tags.highspeed === "yes"
+        || tags.shinkansen === "yes"
+        || /新幹線/.test(tags.network ?? "")
+        || /新幹線/.test(tags.operator ?? "")
+        || /新幹線/.test(tags.name ?? "");
+      rawStations.push({ id, x: lonToX(lon), y: latToY(lat), hsTag });
+    },
+  });
+
+  const GRID = 64;
+  const grid = new Map<string, typeof stopCoords>();
+  for (const sc of stopCoords) {
+    const k = `${Math.floor(sc.x / GRID)},${Math.floor(sc.y / GRID)}`;
+    let arr = grid.get(k);
+    if (!arr) {
+      arr = [];
+      grid.set(k, arr);
+    }
+    arr.push(sc);
+  }
+
+  const ROUTE_R = 64, ROUTE_R2 = ROUTE_R * ROUTE_R;
+  const HS_R = 48, HS_R2 = HS_R * HS_R;
+
+  const isHS = rawStations.map((st) => st.hsTag || hsStopNodes.has(st.id));
+  // 新幹線停車ノードごとに最も近い駅ノード 1 つだけに新幹線フラグを立て、隣駅への巻き込みを防ぐ
+  for (const sc of stopCoords) {
+    if (!sc.isHS) continue;
+    let bestIdx = -1;
+    let bestD2 = HS_R2;
+    for (let i = 0; i < rawStations.length; i++) {
+      const dx = rawStations[i].x - sc.x;
+      const dy = rawStations[i].y - sc.y;
+      const d2 = dx * dx + dy * dy;
+      if (d2 <= bestD2) {
+        bestD2 = d2;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx >= 0) isHS[bestIdx] = true;
+  }
+
+  const stats: StationStat[] = rawStations.map((st, idx) => {
+    const rset = new Set<string>(nodeToRoutes.get(st.id) ?? []);
+    const gx0 = Math.floor((st.x - ROUTE_R) / GRID), gx1 = Math.floor((st.x + ROUTE_R) / GRID);
+    const gy0 = Math.floor((st.y - ROUTE_R) / GRID), gy1 = Math.floor((st.y + ROUTE_R) / GRID);
+    for (let gx = gx0; gx <= gx1; gx++) {
+      for (let gy = gy0; gy <= gy1; gy++) {
+        const arr = grid.get(`${gx},${gy}`);
+        if (!arr) continue;
+        for (const sc of arr) {
+          const dx = sc.x - st.x, dy = sc.y - st.y;
+          if (dx * dx + dy * dy <= ROUTE_R2) {
+            for (const rn of sc.routes) rset.add(rn);
+          }
+        }
+      }
+    }
+    return { x: st.x, y: st.y, routes: rset.size, shinkansen: isHS[idx] };
+  });
+
+  log(`駅統計 ${stats.length} 個 (新幹線 ${stats.filter((s) => s.shinkansen).length} 個)`);
+  return stats;
+}
+
+export const HWY_POI_PASA = 1;
+export const HWY_POI_IC = 2;
+
+export interface HighwayPoi {
+  x: number;
+  y: number;
+  kind: 1 | 2;
+  name: string;
+  nameJaHira?: string;
+}
+
+const JCT_RE = /JCT|ジャンクション/;
+const PASA_RE = /PA|ＰＡ|SA|ＳＡ|パーキング|サービスエリア|サービス/;
+const IC_RE = /IC|ＩＣ|インター|スマート|SIC|ＳＩＣ/;
+const MICHINOEKI_RE = /道の駅/;
+
+/**
+ * PBF から高速道路の PA/SA (kind=1) と IC (kind=2) の座標を抽出する。
+ * - PA/SA: way の highway=services|rest_area (道の駅を除外) の重心、および該当名の motorway_junction
+ * - IC: node の highway=motorway_junction のうち JCT/PA/SA を除き、名前に IC/インター/スマート を含むもの
+ *   (首都高出入口などの名前なし・一般地名ノードは除外して都会での密集を防ぐ)
+ */
+export async function loadHighwayPois(
+  pbf: string,
+  opt: { bbox?: [number, number, number, number]; bboxes?: [number, number, number, number][]; margin?: number; log?: (msg: string) => void } = {},
+): Promise<HighwayPoi[]> {
+  const log = opt.log ?? (() => {});
+  const margin = opt.margin ?? 0.05;
+  const boxes = (opt.bboxes ?? (opt.bbox ? [opt.bbox] : [])).map(
+    ([w, s, e, n]) => [w - margin, s - margin, e + margin, n + margin] as [number, number, number, number],
+  );
+  const inRange = (lon: number, lat: number) =>
+    boxes.length === 0 || boxes.some(([w, s, e, n]) => lon >= w && lon <= e && lat >= s && lat <= n);
+
+  const ways: { refs: number[]; name: string; nameJaHira?: string }[] = [];
+  const needNodes = new Set<number>();
+  await scanPbf(pbf, {
+    way(_id, tags, refs) {
+      if (tags.highway !== "services" && tags.highway !== "rest_area") return;
+      const name = tags.name ?? "";
+      if (MICHINOEKI_RE.test(name)) return;
+      if (refs.length === 0) return;
+      ways.push({ refs, name, nameJaHira: tags["name:ja-Hira"] });
+      for (const nid of refs) needNodes.add(nid);
+    },
+  });
+
+  const nodePos = new Map<number, [number, number]>();
+  const nodePasa: HighwayPoi[] = [];
+  const nodeIc: HighwayPoi[] = [];
+  await scanPbf(pbf, {
+    node(id, lat, lon) {
+      if (needNodes.has(id)) nodePos.set(id, [lon, lat]);
+    },
+    taggedNode(_id, lat, lon, tags) {
+      if (tags.highway !== "motorway_junction") return;
+      if (!inRange(lon, lat)) return;
+      const name = tags.name ?? "";
+      if (!name || JCT_RE.test(name)) return;
+      const x = Math.round(lonToX(lon));
+      const y = Math.round(latToY(lat));
+      const nameJaHira = tags["name:ja-Hira"];
+      if (PASA_RE.test(name) && !IC_RE.test(name)) {
+        nodePasa.push({ x, y, kind: HWY_POI_PASA, name, nameJaHira });
+      } else if (IC_RE.test(name)) {
+        nodeIc.push({ x, y, kind: HWY_POI_IC, name, nameJaHira });
+      }
+    },
+  });
+
+  const out: HighwayPoi[] = [];
+  const hasNear = (arr: HighwayPoi[], x: number, y: number, r: number) => {
+    const r2 = r * r;
+    for (const p of arr) {
+      const dx = p.x - x, dy = p.y - y;
+      if (dx * dx + dy * dy <= r2) return true;
+    }
+    return false;
+  };
+
+  for (const w of ways) {
+    let sx = 0, sy = 0, n = 0;
+    for (const nid of w.refs) {
+      const pos = nodePos.get(nid);
+      if (!pos) continue;
+      sx += pos[0]; sy += pos[1]; n++;
+    }
+    if (n === 0) continue;
+    const lon = sx / n, lat = sy / n;
+    if (!inRange(lon, lat)) continue;
+    const x = Math.round(lonToX(lon));
+    const y = Math.round(latToY(lat));
+    if (hasNear(out, x, y, 4)) continue;
+    out.push({ x, y, kind: HWY_POI_PASA, name: w.name, nameJaHira: w.nameJaHira });
+  }
+  for (const p of nodePasa) {
+    if (hasNear(out, p.x, p.y, 48)) continue;
+    out.push(p);
+  }
+  const pasaCount = out.length;
+  for (const p of nodeIc) {
+    if (hasNear(out, p.x, p.y, 6)) continue;
+    out.push(p);
+  }
+  log(`高速道路 POI ${out.length} 個 (PA/SA ${pasaCount}、IC ${out.length - pasaCount})`);
+  return out;
+}
+
+export interface AirportPoi {
+  x: number;
+  y: number;
+  name: string;
+  nameJaHira?: string;
+}
+
+/**
+ * PBF から aeroway=aerodrome (node / way / relation) の座標・名称を抽出する。
+ * way / relation は構成ノードの重心座標を使う。
+ */
+export async function loadAirports(
+  pbf: string,
+  opt: { bbox?: [number, number, number, number]; bboxes?: [number, number, number, number][]; margin?: number; log?: (msg: string) => void } = {},
+): Promise<AirportPoi[]> {
+  const log = opt.log ?? (() => {});
+  const margin = opt.margin ?? 0.05;
+  const boxes = (opt.bboxes ?? (opt.bbox ? [opt.bbox] : [])).map(
+    ([w, s, e, n]) => [w - margin, s - margin, e + margin, n + margin] as [number, number, number, number],
+  );
+  const inRange = (lon: number, lat: number) =>
+    boxes.length === 0 || boxes.some(([w, s, e, n]) => lon >= w && lon <= e && lat >= s && lat <= n);
+
+  const nodeAirports: AirportPoi[] = [];
+  const relEntries: { wayIds: number[]; name: string; nameJaHira?: string }[] = [];
+  const relWayIds = new Set<number>();
+  const wayEntries: { refs: number[]; name: string; nameJaHira?: string }[] = [];
+  const relWayRefs = new Map<number, number[]>();
+  const needNodes = new Set<number>();
+
+  await scanPbf(pbf, {
+    taggedNode(_id, lat, lon, tags) {
+      if (tags.aeroway !== "aerodrome") return;
+      if (!tags.name) return;
+      if (!inRange(lon, lat)) return;
+      nodeAirports.push({
+        x: Math.round(lonToX(lon)),
+        y: Math.round(latToY(lat)),
+        name: tags.name,
+        nameJaHira: tags["name:ja-Hira"],
+      });
+    },
+    relation(_id, tags, members) {
+      if (tags.aeroway !== "aerodrome") return;
+      if (!tags.name) return;
+      const wayIds = members.filter((m) => m.type === 1).map((m) => m.id);
+      if (wayIds.length === 0) return;
+      relEntries.push({ wayIds, name: tags.name, nameJaHira: tags["name:ja-Hira"] });
+      for (const wid of wayIds) relWayIds.add(wid);
+    },
+  });
+
+  await scanPbf(pbf, {
+    way(id, tags, refs) {
+      if (relWayIds.has(id) && refs.length > 0) {
+        relWayRefs.set(id, refs);
+        for (const nid of refs) needNodes.add(nid);
+      }
+      if (tags.aeroway === "aerodrome" && tags.name && refs.length > 0) {
+        wayEntries.push({ refs, name: tags.name, nameJaHira: tags["name:ja-Hira"] });
+        for (const nid of refs) needNodes.add(nid);
+      }
+    },
+  });
+
+  const nodePos = new Map<number, [number, number]>();
+  await scanPbf(pbf, {
+    node(id, lat, lon) {
+      if (needNodes.has(id)) nodePos.set(id, [lon, lat]);
+    },
+  });
+
+  const centroid = (nodeIds: number[]): [number, number] | null => {
+    let sx = 0, sy = 0, n = 0;
+    for (const nid of nodeIds) {
+      const pos = nodePos.get(nid);
+      if (!pos) continue;
+      sx += pos[0]; sy += pos[1]; n++;
+    }
+    return n > 0 ? [sx / n, sy / n] : null;
+  };
+
+  const out: AirportPoi[] = [];
+  const hasNear = (x: number, y: number, r: number) => {
+    const r2 = r * r;
+    for (const p of out) {
+      const dx = p.x - x, dy = p.y - y;
+      if (dx * dx + dy * dy <= r2) return true;
+    }
+    return false;
+  };
+
+  for (const r of relEntries) {
+    const nids: number[] = [];
+    for (const wid of r.wayIds) {
+      const refs = relWayRefs.get(wid);
+      if (refs) nids.push(...refs);
+    }
+    const c = centroid(nids);
+    if (!c || !inRange(c[0], c[1])) continue;
+    const x = Math.round(lonToX(c[0])), y = Math.round(latToY(c[1]));
+    if (!hasNear(x, y, 8)) out.push({ x, y, name: r.name, nameJaHira: r.nameJaHira });
+  }
+  for (const w of wayEntries) {
+    const c = centroid(w.refs);
+    if (!c || !inRange(c[0], c[1])) continue;
+    const x = Math.round(lonToX(c[0])), y = Math.round(latToY(c[1]));
+    if (!hasNear(x, y, 8)) out.push({ x, y, name: w.name, nameJaHira: w.nameJaHira });
+  }
+  for (const p of nodeAirports) {
+    if (!hasNear(p.x, p.y, 16)) out.push(p);
+  }
+  log(`空港 ${out.length} 個`);
+  return out;
+}

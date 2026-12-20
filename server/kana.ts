@@ -66,3 +66,50 @@ export function stationToHiragana(name?: string, nameJaHira?: string): string {
   const reading = tokens.map((t) => (t.reading && t.reading !== "*" ? t.reading : t.surface)).join("");
   return filterFontChars(stripTrailingEki(katakanaToHiragana(reading)));
 }
+
+const HWY_PAREN_RE = /[（(][^）)]*[）)]/g;
+const HWY_SPLIT_RE = /[;、,]/;
+const HWY_SUFFIX_RE = /(?:スマートインターチェンジ|スマートインター|スマート(?:IC|ＩＣ)|SIC|ＳＩＣ|インターチェンジ|インター|IC|ＩＣ|パーキングエリア|パーキング|PA|ＰＡ|サービスエリア|サービス|SA|ＳＡ|すまーといんたーちぇんじ|すまーといんたー|いんたーちぇんじ|いんたー|ぱーきんぐえりあ|ぱーきんぐ|さーびすえりあ|さーびす)\s*$/gi;
+
+function cleanHighwayPoiLabel(s: string): string {
+  let out = s.replace(HWY_PAREN_RE, "").trim();
+  if (!out) return "";
+  if (HWY_SPLIT_RE.test(out)) {
+    out = out.split(HWY_SPLIT_RE)[0]?.trim() ?? out;
+  }
+  while (HWY_SUFFIX_RE.test(out)) {
+    out = out.replace(HWY_SUFFIX_RE, "").trim();
+    HWY_SUFFIX_RE.lastIndex = 0;
+  }
+  return out;
+}
+
+/** 高速道路 PA/SA/IC 名から括弧表記と種別サフィックスを除き、ひらがな (フォント収録文字のみ) に変換する。 */
+export function highwayPoiToHiragana(name?: string, nameJaHira?: string): string {
+  if (nameJaHira) {
+    const cleaned = cleanHighwayPoiLabel(katakanaToHiragana(nameJaHira));
+    const hira = filterFontChars(cleaned);
+    if (hira.length > 0) return hira;
+  }
+  if (!name) return "";
+  const s = cleanHighwayPoiLabel(name);
+  if (!s) return "";
+  const tokens = getTokenizer().tokenize(s) as Array<{ surface: string; reading?: string }>;
+  const reading = tokens.map((t) => (t.reading && t.reading !== "*" ? t.reading : t.surface)).join("");
+  return filterFontChars(katakanaToHiragana(reading));
+}
+
+/** 空港名をひらがな (フォント収録文字のみ) に変換する。name:ja-Hira を優先し、; 併記は前半を使う。 */
+export function airportToHiragana(name?: string, nameJaHira?: string): string {
+  if (nameJaHira) {
+    const base = nameJaHira.split(";")[0]?.trim() ?? "";
+    const hira = filterFontChars(katakanaToHiragana(base));
+    if (hira.length > 0) return hira;
+  }
+  if (!name) return "";
+  const base = name.split(";")[0]?.trim() ?? "";
+  if (!base) return "";
+  const tokens = getTokenizer().tokenize(base) as Array<{ surface: string; reading?: string }>;
+  const reading = tokens.map((t) => (t.reading && t.reading !== "*" ? t.reading : t.surface)).join("");
+  return filterFontChars(katakanaToHiragana(reading));
+}

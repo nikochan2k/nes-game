@@ -403,7 +403,10 @@ describe("地形 ID の並び (単一タイル)", () => {
     expect(T.T_STATION).toBe(10);
     expect(T.T_AIRPORT).toBe(11);
     expect(T.T_ASPHALT).toBe(12);
-    expect(T.T_COUNT).toBe(13);
+    expect(T.T_SHINKANSEN).toBe(13);
+    expect(T.T_PASA).toBe(14);
+    expect(T.T_IC).toBe(15);
+    expect(T.T_COUNT).toBe(16);
   });
 });
 

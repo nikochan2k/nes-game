@@ -122,6 +122,19 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS station (
   x INTEGER NOT NULL, y INTEGER NOT NULL,
   name TEXT NOT NULL,
+  routes INTEGER NOT NULL DEFAULT 0,
+  shinkansen INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (x, y)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS highway_poi (
+  x INTEGER NOT NULL, y INTEGER NOT NULL,
+  kind INTEGER NOT NULL,
+  name TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (x, y)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS airport (
+  x INTEGER NOT NULL, y INTEGER NOT NULL,
+  name TEXT NOT NULL,
   PRIMARY KEY (x, y)
 ) WITHOUT ROWID;
 `;
@@ -205,9 +218,80 @@ export function writeLine17(db: Database, bx: number, by: number, cells: Uint8Ar
   db.prepare("INSERT OR REPLACE INTO line17 (bx, by, data) VALUES (?, ?, ?)").run(bx, by, deflateSync(cells));
 }
 
-/** 駅名テーブル (z18 マス座標 -> ひらがな駅名) をまとめて書く。 */
-export function writeStations(db: Database, rows: { x: number; y: number; name: string }[]): void {
-  const ins = db.prepare("INSERT OR REPLACE INTO station (x, y, name) VALUES (?, ?, ?)");
+/** 既存の station テーブルに routes / shinkansen 列がなければ追加する。 */
+export function ensureStationColumns(db: Database): void {
+  const cols = new Set(
+    (db.query("PRAGMA table_info(station)").all() as { name: string }[]).map((c) => c.name),
+  );
+  if (cols.size === 0) return;
+  if (!cols.has("routes")) {
+    db.exec("ALTER TABLE station ADD COLUMN routes INTEGER NOT NULL DEFAULT 0");
+  }
+  if (!cols.has("shinkansen")) {
+    db.exec("ALTER TABLE station ADD COLUMN shinkansen INTEGER NOT NULL DEFAULT 0");
+  }
+}
+
+/** 駅名テーブル (z18 マス座標 -> ひらがな駅名・路線数・新幹線フラグ) をまとめて書く。 */
+export function writeStations(
+  db: Database,
+  rows: { x: number; y: number; name: string; routes?: number; shinkansen?: number }[],
+): void {
+  ensureStationColumns(db);
+  const ins = db.prepare(
+    "INSERT OR REPLACE INTO station (x, y, name, routes, shinkansen) VALUES (?, ?, ?, ?, ?)",
+  );
+  db.transaction(() => {
+    for (const r of rows) {
+      if (r.name.length > 0) {
+        ins.run(r.x, r.y, r.name, r.routes ?? 0, r.shinkansen ? 1 : 0);
+      }
+    }
+  })();
+}
+
+export function ensureHighwayPoiTable(db: Database): void {
+  db.exec(`CREATE TABLE IF NOT EXISTS highway_poi (
+    x INTEGER NOT NULL, y INTEGER NOT NULL,
+    kind INTEGER NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (x, y)
+  ) WITHOUT ROWID;`);
+}
+
+export function ensureAirportTable(db: Database): void {
+  db.exec(`CREATE TABLE IF NOT EXISTS airport (
+    x INTEGER NOT NULL, y INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    PRIMARY KEY (x, y)
+  ) WITHOUT ROWID;`);
+}
+
+/** 高速道路ポイント (z18 マス座標 -> 1=PA/SA, 2=IC) をまとめて書く。 */
+export function writeHighwayPois(
+  db: Database,
+  rows: { x: number; y: number; kind: number; name?: string }[],
+): void {
+  ensureHighwayPoiTable(db);
+  const ins = db.prepare(
+    "INSERT OR REPLACE INTO highway_poi (x, y, kind, name) VALUES (?, ?, ?, ?)",
+  );
+  db.transaction(() => {
+    for (const r of rows) {
+      ins.run(r.x, r.y, r.kind, r.name ?? "");
+    }
+  })();
+}
+
+/** 空港名テーブル (z18 マス座標 -> ひらがな空港名) をまとめて書く。 */
+export function writeAirports(
+  db: Database,
+  rows: { x: number; y: number; name: string }[],
+): void {
+  ensureAirportTable(db);
+  const ins = db.prepare(
+    "INSERT OR REPLACE INTO airport (x, y, name) VALUES (?, ?, ?)",
+  );
   db.transaction(() => {
     for (const r of rows) {
       if (r.name.length > 0) {

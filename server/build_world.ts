@@ -17,14 +17,15 @@
  */
 import { existsSync, mkdirSync, readdirSync } from "node:fs";
 import { parseArgs } from "node:util";
+import { Database } from "bun:sqlite";
 import { Dem } from "./dem";
 import { landFromCoast } from "./coast";
-import { loadFeatures, xToLon, yToLat } from "./osmfeatures";
+import { loadAirports, loadFeatures, loadHighwayPois, loadStationStats, type StationStat, xToLon, yToLat } from "./osmfeatures";
 import { readPolygons } from "./shapefile";
 import { allSpots, spotBbox } from "./spots";
 import { BLOCK_M, MERC, Painter, blockRange, airportMarkers, stationMarkers, type Land } from "./worldbuild";
-import { BLOCK_SIZE, createDb, writeBlock, writeLine17, writeStations } from "./worlddb";
-import { stationToHiragana } from "./kana";
+import { BLOCK_SIZE, createDb, ensureAirportTable, ensureHighwayPoiTable, ensureStationColumns, writeAirports, writeBlock, writeHighwayPois, writeLine17, writeStations } from "./worlddb";
+import { airportToHiragana, highwayPoiToHiragana, stationToHiragana } from "./kana";
 
 const DEFAULTS = {
   pbf: "data/osm/japan-latest.osm.pbf",
@@ -53,6 +54,143 @@ function check(o: typeof DEFAULTS): boolean {
 
 type Bbox = [number, number, number, number];
 
+function matchStationStat(sx: number, sy: number, stats: StationStat[], maxDist = 64): { routes: number; shinkansen: number } {
+  let bestD2 = maxDist * maxDist;
+  let best: StationStat | null = null;
+  for (const st of stats) {
+    const dx = st.x - sx, dy = st.y - sy;
+    const d2 = dx * dx + dy * dy;
+    if (d2 <= bestD2) {
+      bestD2 = d2;
+      best = st;
+    }
+  }
+  return best ? { routes: best.routes, shinkansen: best.shinkansen ? 1 : 0 } : { routes: 0, shinkansen: 0 };
+}
+
+function applyShinkansenNearest<T extends { x: number; y: number; shinkansen: number }>(
+  stations: T[],
+  stats: StationStat[],
+  maxDist = 64,
+): void {
+  const maxD2 = maxDist * maxDist;
+  for (const st of stats) {
+    if (!st.shinkansen) continue;
+    let bestD2 = maxD2;
+    let bestIdx = -1;
+    for (let i = 0; i < stations.length; i++) {
+      const dx = stations[i].x - st.x, dy = stations[i].y - st.y;
+      const d2 = dx * dx + dy * dy;
+      if (d2 <= bestD2) {
+        bestD2 = d2;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx >= 0) stations[bestIdx].shinkansen = 1;
+  }
+}
+
+/** 既存 world.sqlite の station テーブルに routes / shinkansen だけを PBF から更新する。 */
+async function updateStations(o: typeof DEFAULTS & { bbox?: Bbox; margin: number }) {
+  const t0 = Date.now();
+  const lap = (msg: string) => console.log(`[${((Date.now() - t0) / 1000).toFixed(0)}s] ${msg}`);
+  const db = new Database(o.out);
+  ensureStationColumns(db);
+  const rows = db.query("SELECT x, y, name FROM station").all() as { x: number; y: number; name: string }[];
+  if (rows.length === 0) {
+    db.close();
+    throw new Error(`station テーブルが空です: ${o.out}`);
+  }
+  let bbox = o.bbox;
+  if (!bbox) {
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const r of rows) {
+      if (r.x < minX) minX = r.x;
+      if (r.x > maxX) maxX = r.x;
+      if (r.y < minY) minY = r.y;
+      if (r.y > maxY) maxY = r.y;
+    }
+    bbox = [xToLon(minX), yToLat(maxY), xToLon(maxX), yToLat(minY)];
+  }
+  const stats = await loadStationStats(o.pbf, { bbox, margin: o.margin, log: lap });
+  const enriched = rows.map((r) => {
+    const s = matchStationStat(r.x, r.y, stats, 64);
+    return { ...r, routes: s.routes, shinkansen: 0 };
+  });
+  applyShinkansenNearest(enriched, stats, 64);
+  const upd = db.prepare("UPDATE station SET routes = ?, shinkansen = ? WHERE x = ? AND y = ?");
+  let hsCount = 0;
+  let multiCount = 0;
+  db.transaction(() => {
+    for (const r of enriched) {
+      upd.run(r.routes, r.shinkansen, r.x, r.y);
+      if (r.shinkansen) hsCount++;
+      if (r.routes >= 2) multiCount++;
+    }
+  })();
+  db.close();
+  lap(`更新完了: ${rows.length} 駅 (複数路線 ${multiCount}、新幹線 ${hsCount}) → ${o.out}`);
+}
+
+/** 既存 world.sqlite に highway_poi テーブル (PA/SA, IC) だけを追加・更新する。 */
+async function updateHighway(o: typeof DEFAULTS & { bbox?: Bbox; margin: number }) {
+  const t0 = Date.now();
+  const lap = (msg: string) => console.log(`[${((Date.now() - t0) / 1000).toFixed(0)}s] ${msg}`);
+  if (!existsSync(o.out)) throw new Error(`DB がない: ${o.out}`);
+  const db = new Database(o.out);
+  ensureHighwayPoiTable(db);
+  let bbox = o.bbox;
+  if (!bbox) {
+    const r = db.query("SELECT min(bx) AS bx0, max(bx) AS bx1, min(by) AS by0, max(by) AS by1 FROM block").get() as {
+      bx0: number | null; bx1: number | null; by0: number | null; by1: number | null;
+    };
+    if (r.bx0 !== null && r.bx1 !== null && r.by0 !== null && r.by1 !== null) {
+      bbox = [
+        xToLon(r.bx0 * BLOCK_SIZE),
+        yToLat((r.by1 + 1) * BLOCK_SIZE),
+        xToLon((r.bx1 + 1) * BLOCK_SIZE),
+        yToLat(r.by0 * BLOCK_SIZE),
+      ];
+    }
+  }
+  const pois = (await loadHighwayPois(o.pbf, { bbox, margin: o.margin, log: lap }))
+    .map((p) => ({ ...p, name: highwayPoiToHiragana(p.name, p.nameJaHira) }));
+  db.exec("DELETE FROM highway_poi");
+  writeHighwayPois(db, pois);
+  db.close();
+  lap(`更新完了: 高速道路 POI ${pois.length} 個 → ${o.out}`);
+}
+
+/** 既存 world.sqlite に airport テーブルだけを追加・更新する。 */
+async function updateAirport(o: typeof DEFAULTS & { bbox?: Bbox; margin: number }) {
+  const t0 = Date.now();
+  const lap = (msg: string) => console.log(`[${((Date.now() - t0) / 1000).toFixed(0)}s] ${msg}`);
+  if (!existsSync(o.out)) throw new Error(`DB がない: ${o.out}`);
+  const db = new Database(o.out);
+  ensureAirportTable(db);
+  let bbox = o.bbox;
+  if (!bbox) {
+    const r = db.query("SELECT min(bx) AS bx0, max(bx) AS bx1, min(by) AS by0, max(by) AS by1 FROM block").get() as {
+      bx0: number | null; bx1: number | null; by0: number | null; by1: number | null;
+    };
+    if (r.bx0 !== null && r.bx1 !== null && r.by0 !== null && r.by1 !== null) {
+      bbox = [
+        xToLon(r.bx0 * BLOCK_SIZE),
+        yToLat((r.by1 + 1) * BLOCK_SIZE),
+        xToLon((r.bx1 + 1) * BLOCK_SIZE),
+        yToLat(r.by0 * BLOCK_SIZE),
+      ];
+    }
+  }
+  const rows = (await loadAirports(o.pbf, { bbox, margin: o.margin, log: lap }))
+    .map((p) => ({ x: p.x, y: p.y, name: airportToHiragana(p.name, p.nameJaHira) }))
+    .filter((p) => p.name.length > 0);
+  db.exec("DELETE FROM airport");
+  writeAirports(db, rows);
+  db.close();
+  lap(`更新完了: 空港 ${rows.length} 個 → ${o.out}`);
+}
+
 /**
  * bboxes (離れていてもよい) の範囲を、1 回の読み込みで DB に作る。範囲ごとに陸地と塗りを行う。
  * 全体を作るときは範囲が 1 つ。見栄えの確認 (sample) では、基準地点の周りの小さな範囲が複数になる。
@@ -78,8 +216,11 @@ async function build(o: typeof DEFAULTS & { bboxes: Bbox[]; tile: number; margin
   lap(`地物 面 ${areas.length} 線 ${lines.length} 海岸線 ${coast.length} 本、駅 ${stations.length} 個`);
 
   mkdirSync("data", { recursive: true });
+  const stationStats = await loadStationStats(o.pbf, { bbox: regions[0].box, bboxes: regions.map((r) => r.box), margin: o.margin, log: lap });
+  const highwayPois = (await loadHighwayPois(o.pbf, { bbox: regions[0].box, bboxes: regions.map((r) => r.box), margin: o.margin, log: lap }))
+    .map((p) => ({ ...p, name: highwayPoiToHiragana(p.name, p.nameJaHira) }));
   const db = createDb(o.out);
-  const namedStations: { x: number; y: number; name: string }[] = [];
+  const namedStations: { x: number; y: number; name: string; routes: number; shinkansen: number }[] = [];
   for (const [sx, sy] of stations) {
     let best: typeof stationNames[number] | null = null;
     let bestDist = 40;
@@ -93,10 +234,12 @@ async function build(o: typeof DEFAULTS & { bboxes: Bbox[]; tile: number; margin
     if (best) {
       const hira = stationToHiragana(best.name, best.nameJaHira);
       if (hira.length > 0) {
-        namedStations.push({ x: sx, y: sy, name: hira });
+        const st = matchStationStat(sx, sy, stationStats, 64);
+        namedStations.push({ x: sx, y: sy, name: hira, routes: st.routes, shinkansen: 0 });
       }
     }
   }
+  applyShinkansenNearest(namedStations, stationStats, 64);
   writeStations(db, namedStations);
   lap(`駅名 ${namedStations.length} / ${stations.length} 個を保存`);
   const dem = o.noDem ? null : new Dem(o.dem);
@@ -152,6 +295,11 @@ async function build(o: typeof DEFAULTS & { bboxes: Bbox[]; tile: number; margin
     lap(`z17 の線 ${blocks17} ブロックまで`);
   }
   const meta = db.prepare("INSERT OR REPLACE INTO meta VALUES (?, ?)");
+  writeHighwayPois(db, highwayPois);
+  const airportPois = (await loadAirports(o.pbf, { bbox: regions[0].box, bboxes: regions.map((r) => r.box), margin: o.margin, log: lap }))
+    .map((p) => ({ x: p.x, y: p.y, name: airportToHiragana(p.name, p.nameJaHira) }))
+    .filter((p) => p.name.length > 0);
+  writeAirports(db, airportPois);
   meta.run("built_at", new Date().toISOString());
   meta.run("license", "Contains OpenStreetMap data (ODbL) and GSI Japan elevation data. See README.");
   db.exec("VACUUM");
@@ -185,12 +333,21 @@ async function main() {
   } else if (cmd === "build") {
     await build({ ...o, bboxes: [parseBbox(values.bbox!)], tile: Number(values.tile), margin: Number(values.margin),
       noDem: values["no-dem"]! });
+  } else if (cmd === "update-stations") {
+    const bbox = values.bbox !== "122,20,154,46" ? parseBbox(values.bbox!) : undefined;
+    await updateStations({ ...o, bbox, margin: Number(values.margin) });
+  } else if (cmd === "update-highway") {
+    const bbox = values.bbox !== "122,20,154,46" ? parseBbox(values.bbox!) : undefined;
+    await updateHighway({ ...o, bbox, margin: Number(values.margin) });
+  } else if (cmd === "update-airport") {
+    const bbox = values.bbox !== "122,20,154,46" ? parseBbox(values.bbox!) : undefined;
+    await updateAirport({ ...o, bbox, margin: Number(values.margin) });
   } else if (cmd === "sample") {
     // 見栄えの確認用: 基準地点 (server/spots.ts) の周りだけの小さな DB を作る。全体 (約 6 分) の前に、これで確認する (約 1〜2 分)
     const out = values.out === DEFAULTS.out ? "data/sample.sqlite" : values.out!;
     await build({ ...o, out, bboxes: allSpots().map(spotBbox), tile: 4, margin: 0.01, noDem: values["no-dem"]! });
   } else {
-    console.log("usage: bun server/build_world.ts check | build --bbox w,s,e,n | sample [--out data/sample.sqlite]"
+    console.log("usage: bun server/build_world.ts check | build --bbox w,s,e,n | sample [--out data/sample.sqlite] | update-stations [--out data/world.sqlite]"
       + " [--pbf f] [--land f] [--dem dir] [--out f] [--tile 16] [--margin 0.05] [--no-dem]");
     process.exit(2);
   }

@@ -12,6 +12,9 @@ enum { T_GRASS, T_FOREST, T_MOUNTAIN, T_ROCK, T_WATER,
        T_STATION,
        T_AIRPORT,
        T_ASPHALT,
+       T_SHINKANSEN,
+       T_PASA,
+       T_IC,
        T_COUNT };
 
 /* サーバーの応答 1 バイト: 下位 6bit が地形 ID、上位 2bit が見た目に出ないフラグ。
