@@ -82,7 +82,7 @@ async function build(o: typeof DEFAULTS & { bboxes: Bbox[]; tile: number; margin
   const namedStations: { x: number; y: number; name: string }[] = [];
   for (const [sx, sy] of stations) {
     let best: typeof stationNames[number] | null = null;
-    let bestDist = 25;
+    let bestDist = 40;
     for (const info of stationNames) {
       const d = Math.hypot(info.x - sx, info.y - sy);
       if (d < bestDist) {

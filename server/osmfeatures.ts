@@ -341,7 +341,22 @@ export async function loadFeatures(pbf: string, opt: LoadOptions): Promise<Loade
   const gc = () => (globalThis as { Bun?: { gc(force: boolean): void } }).Bun?.gc(true);
 
   // 1. リレーション
-  const rels: { area: number; ways: { id: number; inner: boolean }[] }[] = [];
+  const STATION_AREA_IDS = new Set([
+    classId("building", "train_station"),
+    classId("public_transport", "station"),
+    classId("railway", "station"),
+  ]);
+  const ringCenter = (xy: number[]): [number, number] | null => {
+    const n = xy.length >> 1;
+    if (n === 0) return null;
+    let sx = 0, sy = 0;
+    for (let i = 0; i < xy.length; i += 2) {
+      sx += xy[i];
+      sy += xy[i + 1];
+    }
+    return [sx / n, sy / n];
+  };
+  const rels: { area: number; ways: { id: number; inner: boolean }[]; name?: string; nameJaHira?: string }[] = [];
   const memberWays = new IdMap(1 << 12, false);
   await scanPbf(pbf, {
     relation(_id, tags, members: Member[]) {
@@ -351,7 +366,10 @@ export async function loadFeatures(pbf: string, opt: LoadOptions): Promise<Loade
       const ways = members.filter((x) => x.type === 1 && (x.role === "outer" || x.role === "inner" || x.role === ""))
         .map((x) => ({ id: x.id, inner: x.role === "inner" }));
       for (const x of ways) memberWays.set(x.id);
-      rels.push({ area, ways });
+      const isNamedStation = STATION_AREA_IDS.has(area) && Boolean(tags.name || tags["name:ja-Hira"]);
+      rels.push(isNamedStation
+        ? { area, ways, name: tags.name, nameJaHira: tags["name:ja-Hira"] }
+        : { area, ways });
     },
   });
   log(`リレーション ${rels.length} 件 (${mem()})`);
@@ -362,6 +380,7 @@ export async function loadFeatures(pbf: string, opt: LoadOptions): Promise<Loade
   const wInfo = new Grow(Uint32Array), wPrio = new Grow(Uint8Array), wGrp = new Grow(Uint16Array), wWide = new Grow(Uint8Array), refs = new Grow(Float64Array, 1 << 16);
   const stationNodes: [number, number][] = [];
   const stationNames: StationNodeInfo[] = [];
+  const stationAreaWays: { idx: number; name?: string; nameJaHira?: string }[] = [];
   await scanPbf(pbf, {
     node(id, lat, lon) {
       if (inRange(lon, lat)) inBox!.set(id);
@@ -395,6 +414,9 @@ export async function loadFeatures(pbf: string, opt: LoadOptions): Promise<Loade
       wInfo.push((area | ((line?.road ?? 0) << 8) | ((line?.rail ?? 0) << 16) | (bits << 24)) >>> 0);
       wPrio.push(line?.prio ?? 0); wGrp.push(line?.grp ?? 0); wWide.push(line?.wide ?? 0);
       for (const x of r) refs.push(x);
+      if (touches && area && STATION_AREA_IDS.has(area) && (tags.name || tags["name:ja-Hira"])) {
+        stationAreaWays.push({ idx: wId.n - 1, name: tags.name, nameJaHira: tags["name:ja-Hira"] });
+      }
     },
   });
   inBox = null;
@@ -474,7 +496,18 @@ export async function loadFeatures(pbf: string, opt: LoadOptions): Promise<Loade
       }
       return xy;
     }).filter((xy) => xy.length >= 8);
-    if (parts.length > 0) store.add({ rank: rankOf(r.area), area: r.area }, parts);
+    if (parts.length > 0) {
+      store.add({ rank: rankOf(r.area), area: r.area }, parts);
+      if (r.name || r.nameJaHira) {
+        const c = ringCenter(parts[0]);
+        if (c) stationNames.push({ x: c[0], y: c[1], name: r.name, nameJaHira: r.nameJaHira });
+      }
+    }
+  }
+  for (const sw of stationAreaWays) {
+    const xy = toXY(wStart.a[sw.idx], wLen.a[sw.idx]);
+    const c = ringCenter(xy);
+    if (c) stationNames.push({ x: c[0], y: c[1], name: sw.name, nameJaHira: sw.nameJaHira });
   }
   const coast = assembleChains(coastWays).map((c) => {
     const xy: number[] = [];

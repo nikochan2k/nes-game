@@ -96,7 +96,10 @@ export class OsmSource implements Source {
     }
     if (this.db.query("SELECT 1 FROM sqlite_master WHERE name = 'station'").get()) {
       this.stationQ = this.db.query("SELECT name FROM station WHERE x = ? AND y = ?");
-      this.stationRangeQ = this.db.query("SELECT name FROM station WHERE x >= ? AND x <= ? AND y >= ? AND y <= ? LIMIT 1");
+      this.stationRangeQ = this.db.query(
+        "SELECT name FROM station WHERE x >= ? AND x <= ? AND y >= ? AND y <= ?"
+        + " ORDER BY (x - ?) * (x - ?) + (y - ?) * (y - ?) LIMIT 1",
+      );
     }
     let water = 0;
     for (const row of this.db.query("SELECT id, kind, key, value, rank FROM osm_class").all() as any[]) {
@@ -364,13 +367,17 @@ export class OsmSource implements Source {
     if (z === 18) {
       const row = this.stationQ.get(x, y) as { name: string } | null;
       if (row) return row.name;
-      // 駅のマスは描画時に近くの線路マスへ寄ることがあるため、少し広げて探す
-      const near = this.stationRangeQ.get(x - 8, x + 8, y - 8, y + 8) as { name: string } | null;
+      // 駅のマスは駅舎面の膨張や線路寄せで基準点から離れるため、広めに最近傍を探す
+      const r = 64;
+      const near = this.stationRangeQ.get(x - r, x + r, y - r, y + r, x, x, y, y) as { name: string } | null;
       return near?.name ?? null;
     }
     const scale = 1 << (18 - z);
     const x0 = x * scale, y0 = y * scale;
-    const row = this.stationRangeQ.get(x0, x0 + scale - 1, y0, y0 + scale - 1) as { name: string } | null;
+    const cx = x0 + (scale >> 1), cy = y0 + (scale >> 1);
+    const xMin = Math.min(x0, cx - 64), xMax = Math.max(x0 + scale - 1, cx + 64);
+    const yMin = Math.min(y0, cy - 64), yMax = Math.max(y0 + scale - 1, cy + 64);
+    const row = this.stationRangeQ.get(xMin, xMax, yMin, yMax, cx, cx, cy, cy) as { name: string } | null;
     return row?.name ?? null;
   }
 }
