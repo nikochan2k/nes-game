@@ -641,21 +641,92 @@ static void update_menu(unsigned char pad)
     }
 }
 
+/* ズームレベル別の乗り物パレット (index 1..14 = z17..z4〜1。色 1..3 を pal2 $3F19..$3F1B へ書く) */
+static const unsigned char char_pal2[14][3] = {
+    { 0x0F, 0x36, 0x21 }, /* z17 アスリート: 黒 肌 水色 */
+    { 0x0F, 0x30, 0x16 }, /* z16 自転車: 黒 白 赤 */
+    { 0x0F, 0x30, 0x28 }, /* z15 原動機付自転車: 黒 白 黄 */
+    { 0x0F, 0x10, 0x16 }, /* z14 バイク: 黒 銀 赤 */
+    { 0x0F, 0x10, 0x28 }, /* z13 黄色い重機: 黒 灰 黄 */
+    { 0x0F, 0x30, 0x16 }, /* z12 車: 黒 白 赤 */
+    { 0x0F, 0x30, 0x16 }, /* z11 パトカー: 黒 白 赤 */
+    { 0x0F, 0x21, 0x24 }, /* z10 サイバーバイク: 黒 水色 ピンク */
+    { 0x0F, 0x28, 0x16 }, /* z9  スーパーカー: 黒 黄 赤 */
+    { 0x0F, 0x28, 0x30 }, /* z8  ヘリコプター: 黒 黄 白 */
+    { 0x0F, 0x30, 0x21 }, /* z7  旅客機: 黒 白 水色 */
+    { 0x0F, 0x10, 0x27 }, /* z6  戦闘機: 黒 灰 橙 */
+    { 0x28, 0x30, 0x16 }, /* z5  ロケット: 黄 白 赤 */
+    { 0x10, 0x21, 0x29 }, /* z4〜1 UFO: 銀 水色 黄緑 */
+};
+
+static unsigned char char_index(unsigned char zoom)
+{
+    if (zoom >= 18) return 0;
+    if (zoom <= 4)  return 14;
+    return (unsigned char)(18 - zoom);
+}
+
+/* 描画停止中 (PPU_MASK=0) に pal2 ($3F19..$3F1B) を現在のズームの乗り物色へ更新する */
+static void update_char_palette(void)
+{
+    unsigned char idx = char_index(z);
+    unsigned char tmp;
+    if (idx == 0) {
+        return;
+    }
+    --idx;
+    tmp = PPU_STATUS;
+    PPU_ADDR = 0x3F;
+    PPU_ADDR = 0x19;
+    PPU_DATA = char_pal2[idx][0];
+    PPU_DATA = char_pal2[idx][1];
+    PPU_DATA = char_pal2[idx][2];
+}
+
 static void draw_player(void)
 {
     unsigned char moving = (ox | oy) != 0;
     signed char m = ox ? ox : oy;
-    unsigned char frame, flip, tl, tr, bl, br;
+    unsigned char idx = char_index(z);
+    unsigned char frame, flip, tl, tr, bl, br, attr, py;
 
-    if (m < 0) {
-        m = -m;
+    if (idx == 0) {
+        if (m < 0) {
+            m = -m;
+        }
+        if (dir == DIR_DOWN || dir == DIR_UP) {
+            frame = dir * 2 + moving;
+            flip = moving && toggle;
+        } else {
+            frame = 4 + (moving && m > 8);
+            flip = dir == DIR_LEFT;
+        }
+        tl = frame * 4;
+        tr = tl + 1;
+        bl = tl + 2;
+        br = tl + 3;
+        if (flip) {
+            tl ^= 1; tr ^= 1; bl ^= 1; br ^= 1;
+        }
+        OAM[0] = PLAYER_Y;      OAM[1] = tl; OAM[2] = flip ? 0x40 : 0; OAM[3] = PLAYER_X;
+        OAM[4] = PLAYER_Y;      OAM[5] = tr; OAM[6] = flip ? 0x40 : 0; OAM[7] = PLAYER_X + 8;
+        OAM[8] = PLAYER_Y + 8;  OAM[9] = bl; OAM[10] = flip ? 0x41 : 1; OAM[11] = PLAYER_X;
+        OAM[12] = PLAYER_Y + 8; OAM[13] = br; OAM[14] = flip ? 0x41 : 1; OAM[15] = PLAYER_X + 8;
+        return;
     }
-    if (dir == DIR_DOWN || dir == DIR_UP) {
-        frame = dir * 2 + moving;
-        flip = moving && toggle;
+
+    frame = 6 + (idx - 1) * 3;
+    if (dir == DIR_UP) {
+        ++frame;
+        flip = 0;
+    } else if (dir == DIR_RIGHT) {
+        frame += 2;
+        flip = 0;
+    } else if (dir == DIR_LEFT) {
+        frame += 2;
+        flip = 1;
     } else {
-        frame = 4 + (moving && m > 8);
-        flip = dir == DIR_LEFT;
+        flip = 0;
     }
     tl = frame * 4;
     tr = tl + 1;
@@ -664,10 +735,12 @@ static void draw_player(void)
     if (flip) {
         tl ^= 1; tr ^= 1; bl ^= 1; br ^= 1;
     }
-    OAM[0] = PLAYER_Y;      OAM[1] = tl; OAM[2] = flip ? 0x40 : 0; OAM[3] = PLAYER_X;
-    OAM[4] = PLAYER_Y;      OAM[5] = tr; OAM[6] = flip ? 0x40 : 0; OAM[7] = PLAYER_X + 8;
-    OAM[8] = PLAYER_Y + 8;  OAM[9] = bl; OAM[10] = flip ? 0x41 : 1; OAM[11] = PLAYER_X;
-    OAM[12] = PLAYER_Y + 8; OAM[13] = br; OAM[14] = flip ? 0x41 : 1; OAM[15] = PLAYER_X + 8;
+    attr = flip ? 0x42 : 0x02;      /* スプライト pal2 */
+    py = (moving && toggle) ? (PLAYER_Y - 1) : PLAYER_Y;
+    OAM[0] = py;      OAM[1] = tl; OAM[2] = attr; OAM[3] = PLAYER_X;
+    OAM[4] = py;      OAM[5] = tr; OAM[6] = attr; OAM[7] = PLAYER_X + 8;
+    OAM[8] = py + 8;  OAM[9] = bl; OAM[10] = attr; OAM[11] = PLAYER_X;
+    OAM[12] = py + 8; OAM[13] = br; OAM[14] = attr; OAM[15] = PLAYER_X + 8;
 }
 
 /* 歩行を 1 フレーム進め、カメラ (スクロール) も同じだけ動かす */
@@ -834,6 +907,7 @@ static void reload_world(void)
     scr_x = ((cx & (RING_W - 1)) * 16 + RING_W * 16 - PLAYER_X) & (RING_W * 16 - 1);
     scr_y = (sy_slot * 16 + RING_H * 16 - (PLAYER_Y + 1)) % (RING_H * 16);
     init_world();
+    update_char_palette();
     draw_player();
     wait_vblank();
     apply_scroll();
