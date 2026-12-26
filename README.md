@@ -113,8 +113,8 @@ bun server/build_world.ts build --bbox 139.6,35.6,139.9,35.8 --pbf data/osm/kant
 
 ## 仕組み
 
-- VRAM は 4 画面ミラー (32x30 マスの輪)。歩くたびに進行方向の端の 1 行/列だけを描き足す。
-  実機では拡張 VRAM を持つカートリッジが必要 (エミュレータでは問題ない)。
+- VRAM は垂直ミラー (2 画面横並び / 32x15 マスの輪)。歩くたびに進行方向の端の 1 行/列だけを描き足す。
+  拡張 VRAM は不要なため、一般的な Mapper 0 (NROM-256) 対応のフラッシュカートリッジ・互換機で動作する。
 - vblank の時間は短いので、描画内容は vblank の外でキュー (`queue`) に積み、vblank では `src/ppu.s` の `flush_cells` で一気に書く。
 - タイル絵は `gfx/gen_chr.ts` で `gfx/tiles.chr` に生成する (`make` が自動で実行)。
 

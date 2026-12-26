@@ -1,5 +1,5 @@
 /* 現代の街道を歩く、世界地図フィールド移動デモ。
- * 4 画面ミラーの VRAM (32x30 マスの輪) をカメラ位置に合わせて少しずつ描き足す。
+ * 垂直ミラーの VRAM (32x15 マスの輪) をカメラ位置に合わせて少しずつ描き足す。
  * 地形は link_fetch() で外部 (地図サーバー) から z/x/y 指定で受け取る。
  * Select+上でズームイン、Select+下でズームアウト。 */
 
@@ -24,11 +24,11 @@
 #define PAD_LEFT   0x02
 #define PAD_RIGHT  0x01
 
-#define RING_W 32              /* VRAM の輪: 32x30 マス (1 マス = 16x16 px) */
-#define RING_H 30
+#define RING_W 32              /* VRAM の輪: 32x15 マス (1 マス = 16x16 px、垂直ミラー) */
+#define RING_H 15
 #define NT_H   15              /* ネームテーブル 1 枚 = 16x15 マス */
-#define HALF_W 9               /* 常に読み込んでおく範囲: 中心から左右 9 / 上下 8 マス */
-#define HALF_H 8
+#define HALF_W 9               /* 常に読み込んでおく範囲: 中心から左右 9 / 上下 7 マス */
+#define HALF_H 7
 #define LINE_MAX 19
 #define STEP_PX 2              /* 1 フレームの移動量 (16px / 2 = 8 フレーム/マス) */
 #define CELLS_PER_FRAME 4      /* 1 フレームで vblank 用に積むマス数 */
@@ -105,7 +105,7 @@ static unsigned char reload;   /* ズーム変更で VRAM を作り直す */
 static signed char ox, oy;     /* 描画上の残り移動量 (px) */
 static unsigned char dir;
 static unsigned char toggle;   /* 歩くたびに反転 (足の左右) */
-static int scr_x, scr_y;       /* スクロール位置 (輪の中の px: 0..511 / 0..479) */
+static int scr_x, scr_y;       /* スクロール位置 (輪の中の px: 0..511 / 0..239) */
 
 /* 進行方向の先の地形を VRAM から読み戻して通行可否を決める */
 static unsigned probe_addr;    /* 進行方向の先のマスの VRAM アドレス */
@@ -116,7 +116,7 @@ static unsigned char job_buf[LINE_MAX];
 static u32 job_x, job_y;                /* 取得開始のワールド座標 */
 static unsigned char job_n, job_fetched, job_done, job_vert, job_sx, job_sy;
 
-static unsigned char attr_shadow[256];   /* 属性テーブルの控え (NT0..3 の 64 バイトずつ) */
+static unsigned char attr_shadow[128];   /* 属性テーブルの控え (NT0..1 の 64 バイトずつ) */
 static unsigned char menu_state;
 static unsigned char cmd_cursor;
 static unsigned char warp_cursor;
@@ -142,7 +142,7 @@ static const unsigned char str_kamihoshikawa[] = {
 static const u32 warp_fx[WARP_COUNT] = { 3725556UL, 3723376UL }; /* 東京駅 / 上星川駅 */
 static const u32 warp_fy[WARP_COUNT] = { 1651625UL, 1654682UL };
 
-/* 輪の各マス (32x30) の、見た目に出ないフラグ。1 マス 1bit、マス (sx, sy) はビット番号 sy * 32 + sx。
+/* 輪の各マス (32x15) の、見た目に出ないフラグ。1 マス 1bit、マス (sx, sy) はビット番号 sy * 32 + sx。
  * VRAM の絵からは分からないので、通行判定のために覚えておく。
  *   road_too: 道路でもある (線路・踏切のマスに道路も重なる、道路が上の線の下を通って隠れている)
  *   rail_too: 線路でもある (線路が上の線の下を通って絵に出ない。将来の電車が、途切れずに線路をたどるため) */
@@ -179,12 +179,8 @@ static unsigned char read_pad(void)
 /* 輪の中のマス (sx, sy) -> そのマスの左上タイルの VRAM アドレス (上位 / 下位) */
 static unsigned cell_addr(unsigned char sx, unsigned char sy)
 {
-    unsigned char nt = sx >> 4, ly = sy;
-    if (sy >= NT_H) {
-        nt |= 2;
-        ly = sy - NT_H;
-    }
-    return 0x2000 + ((unsigned)nt << 10) + ((unsigned)ly << 6) + ((unsigned)(sx & 15) << 1);
+    unsigned char nt = sx >> 4;
+    return 0x2000 + ((unsigned)nt << 10) + ((unsigned)sy << 6) + ((unsigned)(sx & 15) << 1);
 }
 
 /* vblank に書く内容を先に作っておくキュー (1 マス = 11 バイト)。
@@ -201,10 +197,6 @@ static void queue_cell(unsigned char sx, unsigned char sy, unsigned char t)
     unsigned char *q = queue + queue_n * QREC;
     unsigned char hi, lo;
 
-    if (sy >= NT_H) {
-        nt |= 2;
-        ly = sy - NT_H;
-    }
     if (t == T_SHINKANSEN) {
         t = T_STATION;
     }
@@ -303,14 +295,10 @@ static void probe_run(void)
 static void apply_scroll(void)
 {
     unsigned char x = PPU_STATUS;
-    unsigned char ctrl = 0x88 | (scr_x >> 8), sy = scr_y;
-    if (scr_y >= 240) {
-        ctrl |= 2;
-        sy = scr_y - 240;
-    }
-    PPU_CTRL = ctrl;
+    (void)x;
+    PPU_CTRL = 0x88 | (scr_x >> 8);
     PPU_SCROLL = (unsigned char)scr_x;
-    PPU_SCROLL = sy;
+    PPU_SCROLL = (unsigned char)scr_y;
 }
 
 /* 画面上の 8x8 タイル座標 (col, row) → リング上のタイル座標と VRAM アドレス */
@@ -320,16 +308,12 @@ static unsigned screen_tile_addr(unsigned char col, unsigned char row, unsigned 
     unsigned char ty = (scr_y >> 3) + row;
     unsigned char nt;
 
-    if (ty >= 60) {
-        ty -= 60;
+    if (ty >= 30) {
+        ty -= 30;
     }
     if (out_tx) *out_tx = tx;
     if (out_ty) *out_ty = ty;
     nt = tx >> 5;
-    if (ty >= 30) {
-        nt |= 2;
-        ty -= 30;
-    }
     return 0x2000 + ((unsigned)nt << 10) + ((unsigned)ty << 5) + (tx & 31);
 }
 
@@ -390,10 +374,6 @@ static void menu_open_window(unsigned char is_warp)
             nt = tx >> 5;
             lx = tx & 31;
             ly = ty;
-            if (ty >= 30) {
-                nt |= 2;
-                ly = ty - 30;
-            }
             ab = ((ly >> 2) << 3) + (lx >> 2);
             sh = ((ly & 2) << 1) | (lx & 2);
             aaddr = 0x23C0 + ((unsigned)nt << 10) + ab;
@@ -443,10 +423,6 @@ static void menu_close_window(unsigned char is_warp)
             nt = tx >> 5;
             lx = tx & 31;
             ly = ty;
-            if (ty >= 30) {
-                nt |= 2;
-                ly = ty - 30;
-            }
             ab = ((ly >> 2) << 3) + (lx >> 2);
             aaddr = 0x23C0 + ((unsigned)nt << 10) + ab;
 
@@ -509,10 +485,6 @@ static void station_show(void)
             nt = tx >> 5;
             lx = tx & 31;
             ly = ty;
-            if (ty >= 30) {
-                nt |= 2;
-                ly = ty - 30;
-            }
             ab = ((ly >> 2) << 3) + (lx >> 2);
             sh = ((ly & 2) << 1) | (lx & 2);
             aaddr = 0x23C0 + ((unsigned)nt << 10) + ab;
@@ -562,10 +534,6 @@ static void station_hide(void)
             nt = tx >> 5;
             lx = tx & 31;
             ly = ty;
-            if (ty >= 30) {
-                nt |= 2;
-                ly = ty - 30;
-            }
             ab = ((ly >> 2) << 3) + (lx >> 2);
             aaddr = 0x23C0 + ((unsigned)nt << 10) + ab;
 
@@ -869,7 +837,7 @@ static void update_player(unsigned char pad)
     probe = PROBE_REQ;
 }
 
-/* 中心の周り (19x17 マス) を描画停止中にまとめて描く */
+/* 中心の周り (19x15 マス) を描画停止中にまとめて描く */
 static void init_world(void)
 {
     signed char dy;
